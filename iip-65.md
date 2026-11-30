@@ -59,11 +59,13 @@ mode" is the informal name for a guarded bucket; the specification below says
 
 This IIP adds an opt-in **bucket guard** to native staking buckets. A guard is an
 SLH-DSA-SHA2-192s public key plus replay counters, stored in a new staking-state
-namespace. It introduces two new staking actions:
+namespace. It introduces three new staking actions:
 
 * `BindBucketGuard`, sent by the bucket owner, attaches a guard to a bucket.
 * `GuardedBucketOp` performs one of a closed set of bucket operations, authorized
   only by the guard.
+* `UnbindBucketGuard` makes or finalizes an unbind request on a bucket that has
+  an optional recovery window (§5.1).
 
 On a guarded bucket, the existing ECDSA-authorized bucket actions fail. Any
 account may sponsor (submit and pay for) a `GuardedBucketOp`. Hash-based
@@ -168,7 +170,9 @@ The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as in RFC 21
 ### 1. Activation and dependencies
 
 All rules take effect at the height of a future hard fork (`QSBHeight`, set by
-governance). Before that height, both new actions are invalid. Activation MUST
+governance). Before that height, all three new actions (`BindBucketGuard`,
+`GuardedBucketOp`, and `UnbindBucketGuard`) are invalid, in both their native
+and Web3 forms. Activation MUST
 NOT precede Zanzibar Gamma, because this IIP relies on the
 `RevertStakingStateOnFailedReceipt` behavior (§9).
 
@@ -285,8 +289,10 @@ message BucketGuard {
 * `nonce` is the guard nonce. It advances only when a `GuardedBucketOp`
   succeeds. No other action changes it: not `BindBucketGuard`, not
   `UnbindBucketGuard` (§5.1), not `DepositToStake` (which any account may
-  call, §10), and not IIP-59 compounding. Without the guard key, nobody can
-  invalidate an outstanding guard-signed op.
+  call, §10), and not IIP-59 compounding. No path other than a guard-signed op
+  advances `nonce`. On a bucket with a recovery window, an outstanding
+  guard-signed op is still subject to §5.1: it fails once a pending request
+  has matured, and a FINALIZE advances `generation`.
 * **Recovery fields.** An unbind request is **pending** iff
   `unbindExpiresAt ≠ 0`. If `unbindDelay = 0`, then `unbindExpiresAt` and
   `cancelCooldown` are also 0: every transition that sets `unbindDelay` to 0
@@ -530,10 +536,10 @@ execution-time amount, including any deposits and IIP-59 compounding that
 arrived after signing. On a guarded bucket the amount can only grow without a
 guard signature, so the signed effect is "the whole bucket".
 
-**Web3 entry.** Both actions MAY also be submitted as Ethereum-format
+**Web3 entry.** All three actions MAY also be submitted as Ethereum-format
 transactions to the native staking address, one ABI method per action and op.
 The ABI form is only an envelope. It MUST decode to the same
-`BindBucketGuard` / `GuardedBucketOp` value, and validity, transcripts, and gas
+`BindBucketGuard` / `GuardedBucketOp` / `UnbindBucketGuard` value, and validity, transcripts, and gas
 are defined over that decoded value. The methods use standard Solidity ABI
 encoding; the selector is the first 4 bytes of Keccak-256 of the signature:
 
@@ -1496,8 +1502,13 @@ choice is the security category and the on-chain size.
   any request exists cancels one made during its lifetime (at most
   `MAX_DEADLINE_WINDOW` from its anchor), which is what its signer asked for.
   No ECDSA action advances `nonce` (§4), so the owner key cannot invalidate a
-  signed cancel. A separate counter would add a field to the record and the
-  transcript without closing any further case.
+  signed cancel before the request matures. The cost is that a cancel and any
+  other guard-signed op for the same `nonce` exclude each other: a block
+  producer holding both can include the other op first, so that the cancel
+  fails and the request stays pending. Wallets SHOULD therefore not release
+  other signed ops for the same `nonce` while a cancel is outstanding. A
+  separate counter would avoid this, at the cost of a field in the record and
+  a cancel transcript of its own.
 * **Cancel cooldown.** `CANCEL_COOLDOWN_BLOCKS` keeps an owner from making a new
   request right after a cancel, and so limits how often the guard has to sign.
   It does not end repeated requests; turning the window off does.
@@ -1509,9 +1520,10 @@ choice is the security category and the on-chain size.
   and every guarded op advances it. The ACCEPT of a ROTATE or a TRANSFER
   commits to it through `callHash`. `generation` is the key epoch: it is the
   only counter in the BIND ACCEPT, and it lets clients tell a key change from an
-  executed op. It also keeps replay protection of key installations independent
-  of the invariant that every transition from guarded to unguarded advances
-  `nonce`, which later IIPs would otherwise have to preserve.
+  executed op. It also keeps replay protection independent of `nonce` when a key
+  is removed without a guard signature: FINALIZE (§5.1) leaves `nonce`
+  unchanged and advances `generation`, which invalidates every op signed
+  before it.
 * **A recent-block anchor in CALL.** A deadline checked against the execution
   height alone cannot tell when an op was signed. An op with a far-future
   deadline would be rejected for most of its life and then become valid in its
