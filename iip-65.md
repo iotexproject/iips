@@ -7,7 +7,7 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-10-19
-Revised: 2026-11-20 (Draft 5)
+Revised: 2026-12-01 (Draft 5)
 Requires: 59, 61, 64
 ```
 
@@ -72,32 +72,17 @@ elliptic-curve and structured-lattice assumptions, so a guard is robust to a
 break of either.
 
 This IIP is a self-contained first deliverable of the IIP-64 migration. It needs
-no new address format, no protocol-wide emergency freeze, no account-level key
-change, and no support from exchanges, hardware wallets, or other chains.
+no EVM precompile, no new address format, no emergency mode, no account-level
+key change, and no support from exchanges, hardware wallets, or other chains.
 
-**Draft 5 extension: two non-convertible bucket classes.** Building on the same
-SLH-DSA-SHA2-192s (`algID = 0x12`) verification engine, Draft 5 distinguishes
-two fixed-rule bucket classes (§13) that MUST NOT convert into one another:
+An owner MAY also give a bucket a **recovery window** (§5.1) against loss of the
+guard key. The ECDSA owner can then remove the guard after a public wait of
+about 90 days, unless the guard cancels the request or turns the window off
+first. The window is off by default; it trades part of the protection against
+an ECDSA break for recovery from a lost guard key (Security Considerations).
 
-* **Class B — Staking Bunker Bucket (Self-Custody, §§1–12).**
-  Native PoS staking buckets earning rewards and voting, with **no emergency
-  exit** (native maturity and withdrawal waits always apply) and guard-sovereign
-  authority (**`Guard > Owner`**). Draft 5 adds an optional owner-initiated
-  T+90-day recovery window (`unbindDelay`) with unlimited guard-signed
-  `GuardUnbindCancel` (while keeping `unbindDelay = 0`, i.e., permanent hard
-  lock, as the default), plus isolated `guardNonce` and `nextRequestId` counters
-  to prevent nonce-starvation attacks.
-* **Class A — Non-Staking Co-Custody Vault Bucket (Institutional Co-Custody,
-  §13).** Zero-yield, zero-voting-power native vault buckets with owner-sovereign
-  authority (**`Owner > Guard`**), designed for foundations, DAO treasuries,
-  institutional holders, and independent post-quantum security custodians (as
-  well as non-staking individual vaults). Co-signed (`Owner` ECDSA tx sender +
-  `Guard` SLH-DSA) withdrawals execute immediately (T+0) for an explicit
-  `amount` directly to `recipient`. Unilateral `Owner` exit
-  (`VaultInitiateExit`) enforces a mandatory **T+90-day** public on-chain
-  cooldown (`3,110,400` blocks at 2.5 s/block) that `Guard` cannot cancel or
-  extend, and permanently closes the vault upon `VaultFinalizeExit`. `Guard`
-  alone cannot move funds or change ownership.
+Non-staking co-custody vaults, proposed in an earlier version of Draft 5, are
+specified in a separate draft, `iip-draft-qsb-vaults.md`.
 
 ### Overview
 
@@ -122,7 +107,8 @@ flowchart LR
     op -->|"verified against the guard record"| B
 ```
 
-*Figure 2. Once a bucket is guarded, the ECDSA key can only add funds to it.
+*Figure 2. Once a bucket is guarded, the ECDSA key can only add funds to it
+(and, if the owner chose a recovery window, request an unbind, §5.1).
 Every operation that moves, re-owns, unstakes, or re-votes the bucket needs a
 signature from the guard key. Anyone can submit that signed operation.*
 
@@ -171,22 +157,9 @@ signature from the guard key. Anyone can submit that signed operation.*
    can forge an owner's ECDSA signature can redirect votes with
    `ChangeCandidate`. Guarding that operation removes a path to capturing
    consensus.
-5. **The Class B vault also covers loss of the everyday key.** On a Class B
-   staking bucket, if an owner loses their ECDSA key, the guard alone can
-   withdraw the bucket to a new address or transfer it to a new owner, with any
-   account paying the gas. (On Class A co-custody vaults, losing the Owner key
-   freezes the vault until a co-signed operation or recovery policy applies.)
-6. **Institutional co-custody without PoS distortion (Class A).** Foundations,
-   DAO treasuries, venture funds, and large holders often manage assets across
-   many wallets and require protocol-level co-custody with an independent
-   post-quantum security custodian or co-signer—without consolidating funds into
-   a single contract, without surrendering ultimate ownership to a third party
-   that could deadlock funds, and without creating PoS yield-arbitrage paths.
-   Separating a zero-yield, zero-voting **Class A Vault Bucket** (`Owner > Guard`,
-   T+0 co-signed exit, mandatory T+90-day unilateral cooldown) from the staking
-   **Class B Bunker Bucket** (`Guard > Owner`, PoS-bound) covers both personal
-   sovereign self-custody and institutional co-custody cleanly on one shared
-   SLH-DSA verification primitive.
+5. **The vault also covers loss of the everyday key.** If an owner loses their
+   ECDSA key, the guard alone can withdraw the bucket to a new address or
+   transfer it to a new owner, with any account paying the gas.
 
 ## Specification
 
@@ -289,11 +262,14 @@ value = protobuf BucketGuard
 
 ```protobuf
 message BucketGuard {
-  uint32 algID       = 1;  // 0x12
-  bytes  publicKey   = 2;  // empty iff cleared
-  uint64 generation  = 3;  // incremented on every key change: bind, rotate, transfer, clear
-  uint64 nonce       = 4;  // incremented on every successful GuardedBucketOp
-  uint64 boundHeight = 5;  // height of the most recent key change, kept in a tombstone
+  uint32 algID           = 1;  // 0x12
+  bytes  publicKey       = 2;  // empty iff cleared
+  uint64 generation      = 3;  // incremented on every key change: bind, rotate, transfer, clear, unbind
+  uint64 nonce           = 4;  // incremented on every successful GuardedBucketOp
+  uint64 boundHeight     = 5;  // height of the most recent key change, kept in a tombstone
+  uint64 unbindDelay     = 6;  // recovery window in blocks (§5.1); 0 = none
+  uint64 unbindExpiresAt = 7;  // 0, or the height from which the pending unbind request may be finalized
+  uint64 cancelCooldown  = 8;  // 0, or the first height at which a new unbind request may be made
 }
 ```
 
@@ -301,11 +277,23 @@ message BucketGuard {
 * An absent record is treated as `generation = 0, nonce = 0`.
 * `generation` and `nonce` MUST NOT decrease or reset during a bucket's
   lifetime, including across a clear followed by a rebind. Clearing a guard (§6,
-  TRANSFER with `clearGuard`) keeps the record as a tombstone: `algID = 0`, an
-  empty `publicKey`, both counters retained, and `boundHeight` set to the
-  clearing height. A counter overflow fails the action with
-  `ErrGuardMismatch`. Each increment costs a paid action, so this check is
-  defensive and is not expected to trigger.
+  TRANSFER with `clearGuard`, or §5.1 FINALIZE) keeps the record as a
+  tombstone: `algID = 0`, an empty `publicKey`, both counters retained,
+  `boundHeight` set to the clearing height, and fields 6–8 zero. A counter
+  overflow fails the action with `ErrGuardMismatch`. Each increment costs a
+  paid action, so this check is defensive and is not expected to trigger.
+* `nonce` is the guard nonce. It advances only when a `GuardedBucketOp`
+  succeeds. No other action changes it: not `BindBucketGuard`, not
+  `UnbindBucketGuard` (§5.1), not `DepositToStake` (which any account may
+  call, §10), and not IIP-59 compounding. Without the guard key, nobody can
+  invalidate an outstanding guard-signed op.
+* **Recovery fields.** An unbind request is **pending** iff
+  `unbindExpiresAt ≠ 0`. If `unbindDelay = 0`, then `unbindExpiresAt` and
+  `cancelCooldown` are also 0: every transition that sets `unbindDelay` to 0
+  zeroes them. A record that violates this is invalid, and a decoder MUST
+  reject it. Zero fields are omitted from the encoding (below), so a record
+  without a recovery window, and every tombstone, is encoded as a record of
+  fields 1–5 only.
 * Native bucket indices are never reused, because `totalBucketCount` is
   monotonic. Whenever a native bucket is permanently deleted, by any path
   (guarded WITHDRAW, or a legacy `WithdrawStake` or `MigrateStake` on a bucket
@@ -326,12 +314,13 @@ message BindBucketGuard {
   uint64 bucketIndex = 1;
   uint32 algID       = 2;
   bytes  publicKey   = 3;
-  bytes  acceptSig   = 4;   // by publicKey over ACCEPT (§7)
+  bytes  acceptSig   = 4;   // by publicKey over ACCEPT or ACCEPT_R (§7)
+  uint64 unbindDelay = 5;   // recovery window (§5.1): 0 (default) or UNBIND_DELAY_BLOCKS
 }
 ```
 
-Stateless validation (failure = invalid action): size (§8); `algID = 0x12`; `len(publicKey) = 48`; `len(acceptSig) = 16,224`; intrinsic
-gas.
+Stateless validation (failure = invalid action): size (§8); `algID = 0x12`; `len(publicKey) = 48`; `len(acceptSig) = 16,224`;
+`unbindDelay` is 0 or `UNBIND_DELAY_BLOCKS` (§8); intrinsic gas.
 
 Execution (deterministic failures = failed receipt, §9.3):
 
@@ -343,15 +332,92 @@ Execution (deterministic failures = failed receipt, §9.3):
 5. The guard record must be absent or a tombstone (`ErrGuardScope`).
 6. `generation + 1` must not overflow (`ErrGuardMismatch`).
 7. Verify `acceptSig` over `ACCEPT(newGeneration = generation+1, resultingOwner =
-   owner, callHash = 0^64)` (`ErrGuardSignature`). This is the proof of
-   possession. No staking or guard state is written before this step succeeds.
+   owner, callHash = 0^64)` if `unbindDelay = 0`, or over the same fields in
+   `ACCEPT_R` with `unbindDelay` otherwise (§7) (`ErrGuardSignature`). This is
+   the proof of possession. No staking or guard state is written before this
+   step succeeds.
 8. Write `{algID, publicKey, generation+1, nonce (unchanged), boundHeight =
-   blockHeight}`, emit the bind log, and settle.
+   blockHeight, unbindDelay}`, with no pending request and `cancelCooldown = 0`,
+   emit the bind log, and settle.
 
 Binding is never closed (no cutoff). After an ECDSA compromise, an attacker can
 bind an unguarded bucket immediately, even while it is still locked by maturity
 or withdraw delays; binding confers no recovery entitlement on the previous ECDSA
-controller. **Protection requires binding before compromise.**
+controller. **Protection requires binding before compromise.** A bucket bound
+with a recovery window also needs a guard that stays online (§5.1).
+
+#### 5.1 Recovery window: `UnbindBucketGuard`
+
+With `unbindDelay = 0`, the default, only a guard signature can remove a
+bucket's guard. An owner MAY instead bind with
+`unbindDelay = UNBIND_DELAY_BLOCKS` (§8, about 90 days). The ECDSA owner can
+then remove the guard without the guard key, by an unbind request that becomes
+final only after `unbindDelay` blocks, and that the guard can cancel until then.
+This protects against loss of the guard key, and costs part of the protection
+against an ECDSA break (Security Considerations).
+
+```protobuf
+message UnbindBucketGuard {
+  uint64 bucketIndex = 1;
+  uint32 step        = 2;   // 1 = INITIATE, 2 = FINALIZE
+}
+```
+
+Stateless validation (failure = invalid action): `step` is 1 or 2; intrinsic
+gas (§8).
+
+Execution: deterministic failures produce a failed receipt as in §9.3. In each
+step the checks run in the order listed, and the order decides the receipt
+status.
+
+* **INITIATE**, sent by the owner:
+  1. Snapshot the state manager.
+  2. Load the bucket (`ErrInvalidBucketIndex`); require it native and guarded
+     (`ErrBucketNotGuarded`).
+  3. The caller (outer ECDSA sender) MUST be the owner
+     (`ErrUnauthorizedOperator`).
+  4. `unbindDelay ≠ 0` (`ErrGuardScope`).
+  5. No request is pending (`ErrAlreadyUnbinding`).
+  6. `blockHeight ≥ cancelCooldown` (`ErrCancelCooldown`).
+  7. Write `unbindExpiresAt = blockHeight + unbindDelay`; no other field
+     changes. Emit the event of §11 and settle.
+* **FINALIZE**, sent by any account:
+  1. Snapshot the state manager.
+  2. Load the bucket (`ErrInvalidBucketIndex`); require it native and guarded
+     (`ErrBucketNotGuarded`).
+  3. A request is pending (`ErrNotUnbinding`).
+  4. `blockHeight ≥ unbindExpiresAt` (`ErrUnbindNotElapsed`).
+  5. `generation + 1` must not overflow (`ErrGuardMismatch`).
+  6. Write a tombstone (§4): `generation + 1`, `nonce` unchanged,
+     `boundHeight = blockHeight`, fields 6–8 zero. Emit the event of §11 and
+     settle. The bucket is now unguarded and back under ECDSA control. No bucket
+     field changes: staking maturity, `autoStake`, and the withdrawal wait apply
+     as to any unguarded bucket.
+* **CANCEL** is a guard-signed `GuardedBucketOp` with `op = 7` (§6). It
+  requires a pending request (`ErrNotUnbinding`) and
+  `blockHeight < unbindExpiresAt` (`ErrUnbindElapsed`, §9.2). It sets
+  `unbindExpiresAt = 0` and `cancelCooldown = blockHeight +
+  CANCEL_COOLDOWN_BLOCKS`, and advances `nonce` like every op.
+
+`unbindExpiresAt` splits time for a pending request: below it only the guard
+can act on the request (CANCEL), and from it on only FINALIZE can. From
+`unbindExpiresAt` on, every `GuardedBucketOp` on the bucket fails with
+`ErrUnbindElapsed` (§9.2), so the outcome of a matured request does not depend
+on the order of transactions in a block.
+
+While a request is pending and has not matured, the bucket is still guarded.
+Every rule of §6 and §10 applies, and legacy actions still fail with
+`ErrBucketGuarded`. UNSTAKE, CHANGE_CANDIDATE, and RESTAKE keep the request.
+ROTATE and TRANSFER (with `newGuard` or `clearGuard`) clear it, and WITHDRAW
+deletes it with the record. IIP-59 compounding is unaffected (§10).
+
+**Changing the window.** BIND sets `unbindDelay`. After that, it can only be
+kept or set to 0, by the incoming key of a ROTATE or of a TRANSFER with
+`newGuard` (`NewGuard.unbindDelay`, §6). No action raises it. A ROTATE that
+reinstalls the same key (§6) with `NewGuard.unbindDelay = 0` therefore turns the
+window off for good without changing the key, and clears a pending request in
+the same action. To have a window again, the bucket must be cleared and bound
+again.
 
 ### 6. Action: `GuardedBucketOp`
 
@@ -376,19 +442,27 @@ message GuardedBucketOp {
   uint64 anchorHeight         = 16;  // height of a recent block; MUST be > 0
   bytes  anchorHash           = 17;  // hash of block anchorHeight, 32 bytes
 }
-message NewGuard { uint32 algID = 1; bytes publicKey = 2; bytes acceptSig = 3; }
+message NewGuard {
+  uint32 algID       = 1;
+  bytes  publicKey   = 2;
+  bytes  acceptSig   = 3;   // by publicKey over ACCEPT or ACCEPT_R (§7)
+  uint64 unbindDelay = 4;   // resulting recovery window: 0, or the stored unbindDelay (§5.1)
+}
 ```
 
 | `op` | Name | Effect (reuses existing handler semantics unless noted) |
 |---|---|---|
 | 1 | UNSTAKE | As `Unstake`, including the auto-stake, maturity, and endorsement preconditions |
 | 2 | WITHDRAW | As `WithdrawStake`, but credits `recipient` rather than the caller. Deletes the bucket and the guard |
-| 3 | TRANSFER | As `TransferStake` to `newOwner`. Exactly one of `newGuard` / `clearGuard` MUST be set. `newOwner` MUST differ from the current owner (use ROTATE instead) |
+| 3 | TRANSFER | As `TransferStake` to `newOwner`. Exactly one of `newGuard` / `clearGuard` MUST be set. `newOwner` MUST differ from the current owner (use ROTATE instead). Sets `unbindDelay` to `newGuard.unbindDelay`, or to 0 with `clearGuard`, and clears a pending unbind request |
 | 4 | CHANGE_CANDIDATE | As `ChangeCandidate`. `candidateName` MUST resolve, at execution time, to `expectedCandidateID` |
 | 5 | RESTAKE | As `Restake` with `duration` and `autoStake`, including the existing duration validation (duration 0 is accepted, as for `Restake`) |
-| 6 | ROTATE | Replace the key with `newGuard`. `generation += 1`. Rotating to the same key is permitted; it advances the counters and thereby invalidates every outstanding signed op |
+| 6 | ROTATE | Replace the key with `newGuard`. `generation += 1`. Rotating to the same key is permitted; it advances the counters and thereby invalidates every outstanding signed op. Sets `unbindDelay` to `newGuard.unbindDelay` and clears a pending unbind request |
+| 7 | CANCEL_UNBIND | Cancel the pending unbind request (§5.1). No bucket effect |
 
-Unknown `op` values MUST be rejected. There is no generic inner-action wrapper.
+`newGuard.unbindDelay` MUST be 0 or equal to the stored `unbindDelay` (§5.1).
+Unknown `op` values MUST be rejected, including 8 and 9, which the event of §11
+uses for `UnbindBucketGuard`. There is no generic inner-action wrapper.
 
 **Roles.** The outer ECDSA sender is the **sponsor**. It pays gas and advances
 its own account nonce, and has no other effect. The guard is the bucket
@@ -490,12 +564,38 @@ guardedRotate(uint64 bucketIndex, uint64 generation, uint64 nonce, uint64 deadli
     bytes newAcceptSig, address sponsor, bytes sig)
 ```
 
+The recovery window (§5.1) adds the following methods:
+
+```solidity
+// 0x1e5fb042
+bindBucketGuardWithRecovery(uint64 bucketIndex, uint32 algID, bytes publicKey, bytes acceptSig,
+    uint64 unbindDelay)
+// 0xfeb2edfd
+guardedCancelUnbind(uint64 bucketIndex, uint64 generation, uint64 nonce, uint64 deadline,
+    uint64 anchorHeight, bytes32 anchorHash, address sponsor, bytes sig)
+// 0x94d3546c
+guardedRotateWithRecovery(uint64 bucketIndex, uint64 generation, uint64 nonce, uint64 deadline,
+    uint64 anchorHeight, bytes32 anchorHash, uint32 newAlgID, bytes newPublicKey,
+    bytes newAcceptSig, uint64 newUnbindDelay, address sponsor, bytes sig)
+// 0xfdd0baee
+guardedTransferWithRecovery(uint64 bucketIndex, uint64 generation, uint64 nonce, uint64 deadline,
+    uint64 anchorHeight, bytes32 anchorHash, address newOwner, uint32 newAlgID,
+    bytes newPublicKey, bytes newAcceptSig, uint64 newUnbindDelay, address sponsor, bytes sig)
+// 0x73bcc65a   UnbindBucketGuard, step = 1
+unbindBucketGuard(uint64 bucketIndex)
+// 0xd3facb62   UnbindBucketGuard, step = 2
+finalizeUnbindBucketGuard(uint64 bucketIndex)
+```
+
 The op is given by the method. `anchorHash` is the 32-byte block hash. A
 `sponsor` of the zero address decodes to an empty `sponsor`; a non-empty
 `sponsor` cannot be the zero address, so the mapping is unambiguous.
 `newGuard` is absent when `newAlgID`, `newPublicKey`, and `newAcceptSig` are
 all empty, and present otherwise; a present but empty `newGuard`, which fails
-the per-op field rules anyway, cannot be expressed in this form.
+the per-op field rules anyway, cannot be expressed in this form. The
+`…WithRecovery` methods carry a non-zero `unbindDelay` / `newUnbindDelay`, and
+a zero value there makes the action invalid. A zero value is expressed by the
+method without it, so each decoded value has exactly one ABI form.
 
 ### 7. Signed transcripts
 
@@ -505,7 +605,8 @@ own context, following the IIP-64 naming convention (`IoTeX-PQ-<Purpose>-v1`):
 | Message | Signed by | `ctx` (ASCII) |
 |---|---|---|
 | CALL | current guard key | `IoTeX-PQ-Bucket-Call-v1` (23 bytes) |
-| ACCEPT | incoming guard key | `IoTeX-PQ-Bucket-Accept-v1` (25 bytes) |
+| ACCEPT | incoming guard key, resulting `unbindDelay = 0` | `IoTeX-PQ-Bucket-Accept-v1` (25 bytes) |
+| ACCEPT_R | incoming guard key, resulting `unbindDelay ≠ 0` (§5.1) | `IoTeX-PQ-Bucket-AcceptRecovery-v1` (33 bytes) |
 
 FIPS 205 prepends `0x00 || uint8(len(ctx)) || ctx` to the signed message, so the
 contexts are length-delimited and no context can be a prefix of another. The
@@ -564,6 +665,8 @@ CALL   = qsbDomain(32) || uint64 bucketIndex || owner(20)
 ACCEPT = qsbDomain(32) || uint64 bucketIndex
        || uint64 newGeneration || resultingOwner(20)
        || uint32 algID || bytes(publicKey) || callHash(64)
+
+ACCEPT_R = ACCEPT || uint64 unbindDelay
 ```
 
 * CALL is signed by the current guard key. `owner` is the bucket owner at
@@ -577,6 +680,19 @@ ACCEPT = qsbDomain(32) || uint64 bucketIndex
     `callHash = SHA-512(CALL)`.
   * TRANSFER with `newGuard`: `newGeneration = generation+1`,
     `resultingOwner = newOwner`, and `callHash = SHA-512(CALL)`.
+* The incoming key signs ACCEPT when the resulting `unbindDelay` is 0, and
+  ACCEPT_R, with the same fields followed by that `unbindDelay`, otherwise. The
+  verifier picks the message and context from the `unbindDelay` the action
+  declares (`BindBucketGuard.unbindDelay` or `NewGuard.unbindDelay`). The two
+  contexts differ, so a signature for one never verifies as the other, and an
+  incoming key's consent to a bucket without a recovery window cannot be used to
+  install it with one, or the reverse.
+* CALL does not carry `NewGuard.unbindDelay`. The current guard authorizes the
+  key change, and the incoming key chooses, through ACCEPT or ACCEPT_R, whether
+  the window is kept or dropped. Neither choice can raise it (§5.1), and the
+  incoming key receives the guard's full authority in either case.
+* CANCEL_UNBIND (op 7) has no op fields. Its CALL is the common layout with
+  `op = 7` and every op field empty.
 * `SHA-512(CALL)` is taken over the CALL transcript bytes above (which contain
   no signature), so there is no circular dependency: the incoming key sees the
   complete operation before it accepts.
@@ -603,6 +719,7 @@ What each bound field rules out (non-normative):
 | `op` and op fields | Using an authorization for one operation as another |
 | `expectedCandidateID` | A candidate name that was re-registered by someone else after signing |
 | `algID`, `publicKey` of `newGuard` | Swapping the incoming key after the current guard signed |
+| ACCEPT_R context and `unbindDelay` | Installing a key with a recovery window it did not accept, or without one it did |
 
 ### 8. Parameters, encoding, size, and gas
 
@@ -621,15 +738,18 @@ always replay under the parameters they were produced with.
 | `G_BYTE` | 100 per byte | Equal to the existing staking payload price |
 | `G_VERIFY` | 150,000 per verification | From full-handler benchmarks on native linux/amd64 (below) |
 | `MAX_DEADLINE_WINDOW` | 241,920 blocks | Counted from `anchorHeight`. About 7 days at the 2.5-second block interval in effect since the Wake upgrade |
+| `UNBIND_DELAY_BLOCKS` | 3,110,400 blocks | The only non-zero `unbindDelay` (§5.1). About 90 days at 2.5-second blocks |
+| `CANCEL_COOLDOWN_BLOCKS` | 241,920 blocks | Wait after a CANCEL_UNBIND before the next unbind request (§5.1). About 7 days |
 
 * **Size (`QSBSizeV1`).** Validity and pricing are defined over the **decoded**
   `BindBucketGuard` / `GuardedBucketOp` value, not over received bytes (decoders
   upstream of staking, such as API, gossip, and block deserialization, see only
   decoded messages). `size` is computed from the semantic fields by the formula
   below, not by a protobuf serializer, so it does not depend on any protobuf
-  runtime. The tag length follows the protobuf wire format: every field of
-  `BindBucketGuard` and `NewGuard`, and fields 1–15 of `GuardedBucketOp`, take a
-  1-byte tag, while `anchorHeight` (16) and `anchorHash` (17) take a 2-byte
+  runtime. It applies to `UnbindBucketGuard` as well. The tag length follows the
+  protobuf wire format: every field of `BindBucketGuard`, `NewGuard`, and
+  `UnbindBucketGuard`, and fields 1–15 of `GuardedBucketOp`, take a 1-byte
+  tag, while `anchorHeight` (16) and `anchorHash` (17) take a 2-byte
   tag. Not every field number is ≤ 15, so a constant 1-byte tag is wrong for
   `GuardedBucketOp`.
 
@@ -657,10 +777,15 @@ always replay under the parameters they were produced with.
   bytes to every `GuardedBucketOp` (a 2-byte tag and the varint for
   `anchorHeight`; a 2-byte tag, a 1-byte length, and 32 bytes for
   `anchorHash`). That is 41 bytes, or 4,100 gas at `G_BYTE`, for
-  `2^21 ≤ anchorHeight < 2^28`, which covers mainnet heights.
-* **Limits** are checked in stateless validation.
+  `2^21 ≤ anchorHeight < 2^28`, which covers mainnet heights. A zero
+  `unbindDelay` is not present (proto3 default) and adds nothing to `size`.
+  `unbindDelay = UNBIND_DELAY_BLOCKS` adds 5
+  bytes (a 1-byte tag and a 4-byte varint), 500 gas, to a bind or a `newGuard`.
+* **Limits** are checked in stateless validation. `UnbindBucketGuard` is at most
+  13 bytes and needs no size parameter.
 * **Intrinsic gas:** `G_BASE + G_BYTE·size + k·G_VERIFY`, where `k` is the number
-  of SLH-DSA verifications the action requires (1, or 2 with `newGuard`). A bind
+  of SLH-DSA verifications the action requires (0 for `UnbindBucketGuard`, 1,
+  or 2 with `newGuard`). An `UnbindBucketGuard` costs about 10,500 gas. A bind
   or a single-key op of about 16.3 KB costs about 1.79 M gas; an op with
   `newGuard` of about 32.6 KB costs about 3.57 M gas. At the 1 Qev (10^12 Rau)
   minimum gas price, that is about 1.79 IOTX and 3.57 IOTX. Exact size and gas
@@ -723,8 +848,10 @@ Size (§8); valid UTF-8 in `candidateName`; known `op`; per-op field rules
 addresses, 48-byte keys, 16,224-byte signatures, 32-byte `anchorHash`,
 `newGuard.algID = 0x12`); no zero address in `recipient`, `newOwner`, or
 `sponsor`; `deadline > 0`; `anchorHeight > 0`; `anchorHeight ≤ deadline`;
-`deadline − anchorHeight ≤ MAX_DEADLINE_WINDOW`; existing staking sanity checks
-for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
+`deadline − anchorHeight ≤ MAX_DEADLINE_WINDOW`; `newGuard.unbindDelay` is 0 or
+`UNBIND_DELAY_BLOCKS`; existing staking sanity checks for the op (e.g. restake
+duration bound, candidate-name format); intrinsic gas. CANCEL_UNBIND has no
+required op fields.
 
 #### 9.2 Execution
 
@@ -748,8 +875,9 @@ for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
    therefore keep the hashes of at least the most recent `MAX_DEADLINE_WINDOW`
    blocks. A node restored from a state-only snapshot without that history
    cannot execute a guarded op and stops at the first one.
-5. Op-specific state preconditions, with the existing handlers' receipt
-   statuses, in this order:
+5. If an unbind request is pending and `blockHeight ≥ unbindExpiresAt`, fail
+   with `ErrUnbindElapsed`, whatever the op (§5.1). Then the op-specific state
+   preconditions, with the existing handlers' receipt statuses, in this order:
    * UNSTAKE: the bucket's candidate exists (`ErrCandidateNotExist`); the
      bucket is not unstaked and `autoStake` is off (`ErrInvalidBucketType`);
      the staked duration has elapsed (`ErrUnstakeBeforeMaturity`); the bucket
@@ -760,7 +888,8 @@ for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
      bucket pool covers the amount (`ErrWriteAccount`).
    * TRANSFER: the `newOwner` rules of §6, each with `ErrGuardScope`:
      `newOwner` differs from the current owner; then, with `clearGuard`,
-     `newOwner` is not a native protocol address and has no contract code.
+     `newOwner` is not a native protocol address and has no contract code;
+     with `newGuard`, `newGuard.unbindDelay` is 0 or the stored `unbindDelay`.
    * CHANGE_CANDIDATE: `candidateName` resolves to a candidate
      (`ErrCandidateNotExist`); its identifier equals `expectedCandidateID`
      (`ErrCandidateMismatch`); the bucket's current candidate exists
@@ -771,13 +900,15 @@ for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
      bucket is not unstaked (`ErrInvalidBucketType`); if the duration is
      reduced, `autoStake` is off (`ErrInvalidBucketType`) and the staked
      duration has elapsed (`ErrReduceDurationBeforeMaturity`).
-   * ROTATE: none.
+   * ROTATE: `newGuard.unbindDelay` is 0 or the stored `unbindDelay`
+     (`ErrGuardScope`).
+   * CANCEL_UNBIND: an unbind request is pending (`ErrNotUnbinding`).
 
    Then the vote updates of the existing handler, with its statuses. The scope
    rules of §3 keep a guarded bucket from being endorsed or a self-stake
    bucket, so the endorsement and self-stake checks cannot fail here, and an
    implementation MAY omit them.
-6. Verify CALL, then ACCEPT if present (`ErrGuardSignature`).
+6. Verify CALL, then ACCEPT or ACCEPT_R if present (`ErrGuardSignature`).
 7. Apply the transition (§9.4) through the guarded mutation layer of §10.
 8. Emit success logs; settle.
 
@@ -852,6 +983,7 @@ stateDiagram-v2
     direction LR
     state "Unguarded (no record)" as Unguarded
     state "Guarded (key K, generation g, nonce n)" as Guarded
+    state "Guarded, unbind pending (unbindDelay > 0 only)" as Pending
     state "Tombstone (no key, counters kept)" as Tombstone
     state "Deleted (bucket and record)" as Deleted
 
@@ -860,24 +992,48 @@ stateDiagram-v2
     Guarded --> Guarded: UNSTAKE, CHANGE_CANDIDATE, RESTAKE, nonce + 1
     Guarded --> Guarded: ROTATE or TRANSFER with newGuard, new key, generation + 1, nonce + 1
     Guarded --> Tombstone: TRANSFER with clearGuard, generation + 1, nonce + 1
+    Guarded --> Pending: INITIATE by the ECDSA owner
+    Pending --> Pending: UNSTAKE, CHANGE_CANDIDATE, RESTAKE, nonce + 1
+    Pending --> Guarded: CANCEL_UNBIND, nonce + 1, cooldown starts
+    Pending --> Guarded: ROTATE or TRANSFER with newGuard, generation + 1, nonce + 1
+    Pending --> Tombstone: TRANSFER with clearGuard, generation + 1, nonce + 1
+    Pending --> Tombstone: FINALIZE from unbindExpiresAt, generation + 1
     Tombstone --> Guarded: BIND, generation + 1
     Guarded --> Deleted: WITHDRAW to the signed recipient
+    Pending --> Deleted: WITHDRAW to the signed recipient
     Tombstone --> Deleted: legacy WithdrawStake or MigrateStake
     Unguarded --> Deleted: legacy WithdrawStake or MigrateStake
     Deleted --> [*]
 ```
 
 *Figure 5. Counters never decrease while the bucket exists, so a signature
-from an earlier key or an earlier binding can never execute again. Only a
-guard signature leads out of the Guarded state.*
+from an earlier key or an earlier binding can never execute again. Only a guard
+signature leads out of the Guarded state, or, on a bucket with a recovery
+window, a FINALIZE after the request has waited `unbindDelay` blocks. The
+guard ops of the Pending state are possible only before `unbindExpiresAt`.*
 
-| op | Bucket effect | Guard record after |
-|---|---|---|
-| UNSTAKE / CHANGE_CANDIDATE / RESTAKE | existing handler effect | `nonce+1`; other fields unchanged |
-| WITHDRAW | bucket deleted, amount credited to `recipient` | **deleted** (log reports consumed `nonce` and resulting `nonce+1`) |
-| TRANSFER + `newGuard` | owner := `newOwner` | key := new; `generation+1`; `nonce+1`; `boundHeight` := height |
-| TRANSFER + `clearGuard` | owner := `newOwner` | tombstone (`algID 0`, empty key); `generation+1`; `nonce+1`; `boundHeight` := height |
-| ROTATE | none | key := new; `generation+1`; `nonce+1`; `boundHeight` := height |
+The table is the complete write set. "—" means unchanged. "Window fields" are
+`unbindDelay`, `unbindExpiresAt`, and `cancelCooldown` (§4).
+
+| Action | Bucket effect | Key, `generation`, `nonce`, `boundHeight` | Window fields |
+|---|---|---|---|
+| BIND (no record or a tombstone) | none | key := new; `generation+1`; `nonce` —; `boundHeight` := height | `unbindDelay` := declared value; others 0 |
+| UNSTAKE / CHANGE_CANDIDATE / RESTAKE | existing handler effect | `nonce+1` | — (a pending request is kept) |
+| WITHDRAW | bucket deleted, amount credited to `recipient` | record **deleted** (log reports consumed `nonce` and resulting `nonce+1`) | deleted with the record |
+| TRANSFER + `newGuard` | owner := `newOwner` | key := new; `generation+1`; `nonce+1`; `boundHeight` := height | `unbindDelay` := `newGuard.unbindDelay`; `unbindExpiresAt` := 0; `cancelCooldown` — (0 if `unbindDelay` becomes 0) |
+| TRANSFER + `clearGuard` | owner := `newOwner` | tombstone (`algID 0`, empty key); `generation+1`; `nonce+1`; `boundHeight` := height | all 0 |
+| ROTATE | none | key := new; `generation+1`; `nonce+1`; `boundHeight` := height | as TRANSFER + `newGuard` |
+| CANCEL_UNBIND | none | `nonce+1` | `unbindExpiresAt` := 0; `cancelCooldown` := height + `CANCEL_COOLDOWN_BLOCKS` |
+| `UnbindBucketGuard` INITIATE | none | — | `unbindExpiresAt` := height + `unbindDelay` |
+| `UnbindBucketGuard` FINALIZE | none | tombstone (`algID 0`, empty key); `generation+1`; `nonce` —; `boundHeight` := height | all 0 |
+| Legacy `WithdrawStake` / `MigrateStake` on an unguarded bucket | existing effect, bucket deleted | a tombstone, if any, is **deleted** (§4) | deleted with the record |
+| `DepositToStake`, IIP-59 compounding | amount increases | — | — |
+
+`nonce` counts guard-authorized operations: it advances on every successful
+`GuardedBucketOp` and on nothing else. `generation` counts key epochs: it
+advances whenever a key is installed, replaced, or removed. FINALIZE removes
+the key without a guard signature, so it advances `generation` but not `nonce`;
+the new `generation` still invalidates every op signed before it.
 
 #### 9.5 Receipt statuses
 
@@ -890,6 +1046,13 @@ Existing `ErrInvalidBucketIndex (202)` and `ErrUnauthorizedOperator (203)` are
 reused as stated. The `ActionCore` oneof fields are `bindBucketGuard = 59` and
 `guardedBucketOp = 60` (`iotex-proto` v0.6.14).
 
+The recovery window (§5.1) adds `ErrAlreadyUnbinding = 222`,
+`ErrNotUnbinding = 223`, `ErrUnbindNotElapsed = 224`, `ErrUnbindElapsed = 225`,
+and `ErrCancelCooldown = 226`, and the `ActionCore` oneof field
+`unbindBucketGuard = 61`. These numbers are proposed and become final when
+they are released in `iotex-proto`. Native actions do not revert: each of
+these is the status of a failed receipt (§9.3).
+
 #### 9.6 Mempool policy (non-consensus)
 
 Nodes SHOULD run §9.2 steps 2–6 against their current state when admitting a
@@ -898,6 +1061,13 @@ that fails. This keeps invalid-signature actions, which are 16–34 KB each, out
 of gossip and out of honest proposers' blocks. It is relay policy only: every
 step is re-evaluated against execution-time state, and a block containing a
 failing action remains valid.
+
+The same applies to `UnbindBucketGuard` (the checks of §5.1). Nodes MAY give
+a CANCEL_UNBIND for a pending request priority over other guarded actions
+when the mempool is full. `eth_estimateGas` SHOULD run the same read-only
+checks and return an error for an action that would fail, rather than its
+intrinsic gas. Web3 clients MUST check `receipt.status == 1`: a failed guarded
+action is included with a non-zero IoTeX receipt status.
 
 ### 10. Effects on existing actions
 
@@ -919,6 +1089,12 @@ A guarded bucket with `autoStake` enabled is an eligible compounding target, and
 rewards compounded into it become part of the guarded principal. See Security
 Considerations for the residual exposure.
 
+A pending unbind request (§5.1) does not change IIP-59 eligibility, and
+compounding into such a bucket continues. Compounding never reads or writes the
+guard record, so it cannot fail because of a request. Excluding the bucket
+would not protect the rewards either: whoever holds the owner's ECDSA key
+already controls where future rewards go (Security Considerations).
+
 Receipt status numbers are listed in §9.5.
 
 **Enforcement point.** Guard enforcement MUST sit in one shared mutation layer
@@ -936,7 +1112,9 @@ endorsement record carries an explicit authorization:
   (§9.2 step 6). It is scoped to `(bucketIndex, generation, nonce, op)` and
   covers only the fields that op changes: UNSTAKE the unstake time; WITHDRAW the
   deletion; TRANSFER the owner; CHANGE_CANDIDATE the candidate; RESTAKE the
-  duration, the stake start time, and `autoStake`; ROTATE none.
+  duration, the stake start time, and `autoStake`; ROTATE and CANCEL_UNBIND
+  none. `UnbindBucketGuard` writes only the guard record and changes no bucket
+  field, so it needs no grant.
 * **Protocol migration**, fork-gated.
 
 Handler-level checks remain and decide the receipt status: a legacy action on a
@@ -972,8 +1150,8 @@ as guard-neutral, guard-authorized, or forbidden on guarded buckets.
 
 ### 11. Events and API
 
-Each successful `BindBucketGuard` or `GuardedBucketOp` emits **exactly one**
-event log. The emitter is the staking protocol address, and the log is produced
+Each successful `BindBucketGuard`, `GuardedBucketOp`, or `UnbindBucketGuard`
+emits **exactly one** event log. The emitter is the staking protocol address, and the log is produced
 by a single `AddEvent(topics, data)` call.
 
 The log is a standard Solidity ABI event, decodable by Ethereum tooling:
@@ -988,7 +1166,8 @@ event BucketGuard(uint64 indexed bucketIndex, uint64 indexed op, bytes32 indexed
   Keccak-256 of
   `BucketGuard(uint64,uint64,bytes32,uint64,uint64,address,address)`.
 * `topic[1]` = `bucketIndex`, and `topic[2]` = `op`, each ABI-encoded (left-padded
-  to 32 bytes). `op = 0` denotes BIND, and 1–6 the ops in §6.
+  to 32 bytes). `op = 0` denotes BIND, 1–7 the ops in §6, 8 an
+  `UnbindBucketGuard` INITIATE, and 9 a FINALIZE.
 * `topic[3]` = `guardKeyID` of the bucket's guard key after the operation, where
 
   ```
@@ -996,17 +1175,21 @@ event BucketGuard(uint64 indexed bucketIndex, uint64 indexed op, bytes32 indexed
   ```
 
   over the raw 48-byte key. It is 32 zero bytes when the bucket has no key after
-  the operation (TRANSFER with `clearGuard`, and WITHDRAW). Ops that do not
+  the operation (TRANSFER with `clearGuard`, WITHDRAW, and FINALIZE). Ops that do not
   change the key carry the current key's `guardKeyID`, so every event of a
   bucket can be found by its key.
 * `data` = `abi.encode(generation, nonce, sponsor, counterparty)`, which is
   128 bytes:
   * The counters are the resulting values. For WITHDRAW the record is deleted and
     `nonce` is the consumed value plus 1.
-  * `sponsor` is the outer sender of the action: the bucket owner for BIND, and
-    the submitting account for an op, whether or not the op binds a `sponsor`.
+  * `sponsor` is the outer sender of the action: the bucket owner for BIND and
+    INITIATE, the submitting account for an op, whether or not the op binds a
+    `sponsor`, and any account for FINALIZE.
   * `counterparty` is `newOwner` for TRANSFER, `recipient` for WITHDRAW, and the
     zero address otherwise.
+
+An INITIATE event at height `h` means that the request can be finalized from
+`h + unbindDelay`. Wallets and monitoring services watch for it (§12.5).
 
 The legacy per-handler logs (`unstake`, `withdrawStake`, …) are **not** emitted
 for guarded ops. Transaction logs are emitted as today: gas-fee logs always
@@ -1029,6 +1212,19 @@ bucketGuard(uint64 index) view returns (bool guarded, uint32 algID, bytes public
 where `guarded` is true exactly when `publicKey` is non-empty. A tombstone
 returns its counters with an empty key. A bucket without a guard record,
 because it was never guarded or has been deleted, returns an all-zero record.
+
+The recovery fields of §4 are returned by `ReadStakingData` as fields 6–8 of
+`iotextypes.BucketGuard` (`unbindDelay`, `unbindExpiresAt`, `cancelCooldown`;
+zero, and therefore absent, on a bucket without a window), and through
+`eth_call` of
+
+```solidity
+// 0xecc21bbb
+bucketGuardRecovery(uint64 index) view returns (uint64 unbindDelay, uint64 unbindExpiresAt,
+    uint64 cancelCooldown)
+```
+
+The `bucketGuard` method and its return layout are unchanged.
 
 Wallet recovery (§12.4) finds buckets by `guardKeyID` through off-chain
 indexers of the `BucketGuard` event's `topic[3]`. Nodes MAY also serve such an
@@ -1135,353 +1331,21 @@ owned by its restored addresses. Scanning the logs itself is not practical,
 because nodes limit the block range of a log query. Wallets MAY keep
 non-consensus metadata (vault and key indices per bucket) to speed this up.
 
-### 13. Class A Non-Staking Co-Custody Vaults and Recovery Extensions (Draft 5)
+#### 12.5 Wallet handling of the recovery window
 
-Draft 5 extends the protocol with a second, strictly non-convertible bucket
-class (**Class A**) and hardens the state machine, nonce isolation, and recovery
-semantics across both classes. Because Draft 4 was never activated on mainnet,
-the state layout and extensions in this section supersede §4's `BucketGuard` at
-`QSBHeight` (with §4's `nonce` renamed to `guardNonce`).
-
-#### 13.1 Bucket classes and strict non-convertibility
-
-Every guarded bucket belongs to exactly one of two immutable classes assigned at
-creation/binding time:
-
-| Property | Class A — Non-Staking Vault Bucket | Class B — Staking Bunker Bucket (§§1–12) |
-|---|---|---|
-| Primary use case | Institutional co-custody (foundations, treasuries, VCs, security custodians) and non-staking individual vaults | Self-custody post-quantum staking protection |
-| Staking yield & voting power | None (0 rewards, 0 vote weight; excluded from `totalStaked`) | Native PoS rewards, IIP-59 compounding, delegate voting |
-| Ultimate authority | **`Owner > Guard`** | **`Guard > Owner`** (unconditional when `unbindDelay = 0`; subject to Guard liveness when `unbindDelay > 0`) |
-| Co-signed exit (`Owner` + `Guard`) | **T+0 immediate** (`VaultWithdraw`) for explicit `amount` directly to `recipient` | No emergency exit; native staking maturity and withdrawal wait always apply |
-| Unilateral `Owner` exit / unbind | Mandatory **T+90-day** public cooldown (`VaultInitiateExit`, `UNBIND_DELAY_BLOCKS = 3,110,400`); `Guard` MUST NOT cancel or extend | Optional (`GuardUnbindInitiate`): `unbindDelay = 0` (permanent lock, default) or `UNBIND_DELAY_BLOCKS`; `Guard` MAY `GuardUnbindCancel` while `blockHeight < expiresAt` |
-| Unilateral `Guard` authority | `VaultRevokeSignatures` only; MUST NOT withdraw, transfer, or modify owner | Full `GuardedBucketOp` authority (§6), `GuardUnbindCancel`, and independent post-quantum recovery |
-| Cross-class conversion | **Forbidden** | **Forbidden** |
-
-**Non-convertibility invariant.** The protocol provides no transition path from
-Class B to Class A or from Class A to Class B. Moving funds from Class B to
-Class A requires completing the full native Class B unstake and withdrawal
-waiting period first, so Class A provides no bypass path for PoS maturity or
-withdrawal cooldowns.
-
-#### 13.2 State layout, storage namespace, and nonce isolation
-
-A single shared nonce incremented on every bucket mutation allows an adversarial
-or automated ECDSA caller (or IIP-59 auto-compounding) to front-run and
-repeatedly invalidate an offline-signed SLH-DSA cancel or rescue transaction.
-Draft 5 supersedes §4's `BucketGuard` with `BucketGuardV2` (retaining prefix
-`_bucketGuard = 9` for Class B) and adds dedicated native vault namespaces
-`_vaultBucket = 10` (for `VaultBucket`), `_vaultGuard = 11` (for Class A
-`BucketGuardV2`, avoiding key collision with `_bucketGuard = 9`), and
-`_vaultMeta = 12` (for the monotonic `uint64 totalVaultCount` starting at `0`):
-
-```protobuf
-message BucketGuardV2 {
-  uint32 algID          = 1;  // 0x12 (SLH-DSA-SHA2-192s)
-  bytes  publicKey      = 2;  // 48 bytes; empty iff cleared/tombstone
-  uint32 bucketClass    = 3;  // 1 = CLASS_A_VAULT, 2 = CLASS_B_STAKING
-  uint64 generation     = 4;  // incremented on every key/owner change (bind, rotate, transfer, clear, close)
-  uint64 guardNonce     = 5;  // incremented ONLY by guard-authorized ops & VaultRevokeSignatures
-  uint64 nextRequestId  = 6;  // starts at 1; monotonically incremented on every exit/unbind initiation
-  uint64 boundHeight    = 7;
-  uint64 unbindDelay    = 8;  // immutable after bind: Class A = UNBIND_DELAY_BLOCKS; Class B = 0 or UNBIND_DELAY_BLOCKS
-  uint64 cancelCooldown = 9;  // Class B only: earliest blockHeight for next GuardUnbindInitiate after a Cancel
-  PendingUnbind pending = 10; // absent unless an exit/unbind request is active
-}
-
-message PendingUnbind {
-  uint64 requestId   = 1;     // assigned from nextRequestId (which increments to requestId + 1)
-  uint64 startHeight = 2;
-  uint64 expiresAt   = 3;     // startHeight + stored unbindDelay
-}
-
-message VaultBucket {
-  uint64 vaultIndex = 1;      // assigned from totalVaultCount (starts at 0); never reused
-  bytes  owner      = 2;      // 20-byte ECDSA address
-  bytes  amount     = 3;      // canonical minimal big-endian unsigned integer in Rau (no leading 0x00; empty iff 0)
-}
-```
-
-* **Class A storage and accounting:** Class A vault records use key
-  `_vaultBucket || uint64_be(vaultIndex)`, and their `BucketGuardV2` records use
-  key `_vaultGuard || uint64_be(vaultIndex)`. Vault balances are held in a
-  dedicated native protocol pool address `vaultPool = hash160("vaultPool")`
-  (derived identically to §6's native protocol addresses and added to the
-  forbidden `recipient`/`newOwner` protocol address list). `vaultPool` is
-  excluded from `totalStaked`, delegate voting power, and PoS reward
-  distribution, while remaining part of circulating supply accounting.
-* **Owner authentication:** Owner-only and co-signed Class A actions are
-  authenticated by the outer ECDSA transaction sender (`msg.sender == owner`),
-  leveraging the native ECDSA account nonce without requiring a separate
-  `ownerNonce` field.
-* **`guardNonce` isolation:** Owner-only actions (`DepositToStake`,
-  `AddDepositForCompound`, `VaultAddDeposit`, `VaultInitiateExit`,
-  `VaultCancelExit`, `GuardUnbindInitiate`) MUST NOT increment `guardNonce`.
-  On Class B, `DepositToStake` and compounding only increase principal (meaning
-  a pre-signed whole-bucket `WITHDRAW` will include later deposits to the
-  guard-chosen `recipient`); on Class A, `VaultWithdraw` signs an explicit
-  `amount`, so deposits cannot alter the authorized payout.
-* **`nextRequestId` and `GuardUnbindCancel` exact branches:** `nextRequestId`
-  starts at `1` and increments monotonically on every `VaultInitiateExit` or
-  `GuardUnbindInitiate`, never resetting while the bucket/vault exists. On
-  Class B, after verifying signature, `generation`, `anchor`, and `deadline`,
-  `GuardUnbindCancel(requestId)` evaluates these exhaustive, mutually exclusive
-  branches:
-  1. `requestId >= nextRequestId` → revert `ErrFutureRequestId`.
-  2. `pending` present AND `pending.requestId == requestId` AND
-     `blockHeight < pending.expiresAt` → clear `pending`, set
-     `cancelCooldown = blockHeight + CANCEL_COOLDOWN_BLOCKS` (`guardNonce`
-     unchanged).
-  3. `pending` present AND `pending.requestId == requestId` AND
-     `blockHeight >= pending.expiresAt` → revert `ErrUnbindElapsed`.
-  4. `pending` present AND `pending.requestId != requestId` (stale
-     `requestId < pending.requestId`) → revert `ErrStaleRequestId` (MUST NOT
-     alter the active `pending` or `cancelCooldown`).
-  5. `pending` absent AND `requestId < nextRequestId` → idempotent success (gas
-     charged, no state change, `guardNonce` and `cancelCooldown` unchanged).
-
-#### 13.3 Class A Vault state machine and operations
-
-Class A vaults enforce the following normative state transitions (note:
-`UNBIND_DELAY_BLOCKS = 3,110,400` corresponds to 90 days at the current 2.5 s
-block interval; this duration is a block-count constant and scales if governance
-changes the block interval):
-
-| State | Permitted Actions | Forbidden Actions |
-|---|---|---|
-| `Active` | `VaultAddDeposit` (owner-only), `VaultWithdraw` (co-signed), `VaultRotateOwner` (co-signed), `VaultRotateGuard` (co-signed), `VaultRevokeSignatures` (guard-only), `VaultInitiateExit` (owner-only) | `VaultCancelExit`, `VaultFinalizeExit`, any unilateral Guard withdrawal/transfer |
-| `Unbinding` | `VaultWithdraw` (co-signed; preserves `expiresAt` if partial, closes vault if full), `VaultRevokeSignatures` (guard-only), `VaultCancelExit` (owner-only), `VaultFinalizeExit` (permissionless at `blockHeight >= expiresAt`) | `VaultAddDeposit`, `VaultInitiateExit`, `VaultRotateOwner`, `VaultRotateGuard`, Guard cancel/extend |
-| `Closed` | None (vault deleted; `BucketGuardV2` tombstone retained so `vaultIndex` and counters are never reused) | All actions (`ErrVaultClosed`) |
-
-```mermaid
-stateDiagram-v2
-    direction LR
-    state "Active (Owner + Guard)" as Active
-    state "Unbinding (requestId, expiresAt)" as Unbinding
-    state "Closed (Deleted + Tombstone)" as Closed
-
-    [*] --> Active: VaultCreate (Owner ECDSA + Guard PoP)
-    Active --> Active: VaultAddDeposit / Co-signed Partial VaultWithdraw / VaultRotateOwner / VaultRotateGuard / Guard VaultRevokeSignatures
-    Active --> Closed: Co-signed Full VaultWithdraw (to recipient)
-    Active --> Unbinding: Owner VaultInitiateExit (T+90d)
-    Unbinding --> Active: Owner VaultCancelExit (next exit waits full 90d)
-    Unbinding --> Unbinding: Co-signed Partial VaultWithdraw (preserves expiresAt) / Guard VaultRevokeSignatures
-    Unbinding --> Closed: Co-signed Full VaultWithdraw (to recipient)
-    Unbinding --> Closed: VaultFinalizeExit (blockHeight >= expiresAt, credits Owner)
-    Closed --> [*]
-```
-
-Normative rules for Class A:
-
-1. **Creation, minimum balance, and race-free Proof of Possession (PoP).**
-   `VaultCreate` MUST carry an initial deposit `>= MIN_VAULT_BALANCE` (set in
-   `ParamsV2` to prevent dust-vault state spam) and a `Guard` SLH-DSA
-   `acceptSig` (PoP) over `VAULT_ACCEPT`. To avoid offline signing races against
-   global `totalVaultCount`, `VaultCreate`'s `VAULT_ACCEPT` binds to
-   `vaultIndex = 0`, `owner`, and `ownerTxNonce` (the exact ECDSA account nonce
-   of the `VaultCreate` transaction, which is single-use per owner and known
-   offline), with `generation = 1`, `unbindDelay = UNBIND_DELAY_BLOCKS`,
-   `algID`, `publicKey`, and `callHash = 0^64`.
-2. **Co-signed operations (submitted by `owner` as outer ECDSA sender, carrying
-   a valid `Guard` SLH-DSA signature over `VAULT_CALL`):**
-   * `VaultWithdraw(amount, recipient)` (`op = 1`): transfers an explicit
-     `amount` (`> 0` and `<= balance`) atomically to `recipient` (MUST NOT be
-     zero address, `vaultPool`, or any native protocol address listed in §6)
-     with zero protocol waiting period. If
-     `0 < balance - amount < MIN_VAULT_BALANCE`, the action MUST revert with
-     `ErrBelowMinBalance`. If `balance - amount == 0`, the vault transitions to
-     `Closed` (deleting `VaultBucket` and writing a tombstone). Partial
-     withdrawal during `Unbinding` MUST NOT clear `PendingUnbind` or alter
-     `expiresAt`.
-   * `VaultRotateOwner(newOwner)` (`op = 2`): permitted ONLY in `Active`;
-     atomically updates `owner` (MUST differ from current `owner`, non-zero, not
-     a native protocol address, and MUST NOT be a deployed contract account
-     `IsContract()` since contracts cannot submit native ECDSA outer
-     transactions) and increments `generation` and `guardNonce`.
-   * `VaultRotateGuard(newGuard)` (`op = 3`): permitted ONLY in `Active`;
-     installs a new SLH-DSA key with its own `VAULT_ACCEPT` PoP (using the
-     actual `vaultIndex`, `ownerTxNonce = 0`, and `callHash = SHA-512(VAULT_CALL)`),
-     incrementing `generation` and `guardNonce`.
-3. **Unilateral `Owner` actions:**
-   * `VaultAddDeposit`: caller MUST be `owner`; permitted ONLY in `Active`.
-     **MUST revert with `ErrVaultUnbinding` in `Unbinding`** so fresh deposits
-     cannot inherit an already-elapsed cooldown window.
-   * `VaultInitiateExit`: transitions `Active -> Unbinding` with
-     `requestId = nextRequestId`, `nextRequestId += 1`, and
-     `expiresAt = blockHeight + stored unbindDelay`. Reverts with
-     `ErrAlreadyUnbinding` if already `Unbinding`.
-   * `VaultCancelExit`: valid iff `Unbinding` AND `blockHeight < expiresAt`
-     (reverts with `ErrUnbindElapsed` at `blockHeight >= expiresAt`). Clears
-     `pending`, returning to `Active`; any subsequent `VaultInitiateExit`
-     receives a new `requestId` and waits a full `stored unbindDelay`.
-   * `VaultFinalizeExit`: callable by any account once `blockHeight >= expiresAt`.
-     Credits the entire remaining balance **only to the recorded `owner`** and
-     **permanently closes and deletes the `VaultBucket`** while retaining a
-     `BucketGuardV2` tombstone (`algID = 0`, `publicKey = empty`,
-     `generation += 1`, `pending = nil`, `guardNonce` and `nextRequestId`
-     preserved).
-4. **Unilateral `Guard` actions:**
-   * `VaultRevokeSignatures` (`op = 4`): `Guard` MAY unilaterally increment
-     `guardNonce` (submitted by any gas sponsor) to invalidate outstanding
-     unexecuted pre-signed ops. MUST NOT move funds, alter `owner`, or modify
-     `expiresAt`.
-   * All other unilateral `Guard` actions MUST fail with `ErrUnauthorizedOperator`.
-
-#### 13.4 Class B optional recovery, cancel cooldown, and IIP-59 compounding isolation
-
-For Class B (personal staking buckets), Draft 5 preserves Draft 4's
-`unbindDelay = 0` (permanent lock) as the default and adds an opt-in
-`unbindDelay = UNBIND_DELAY_BLOCKS` (90 days) recovery policy selected
-immutably at `BindBucketGuard` time (committed inside `ACCEPT` PoP):
-
-* **Deterministic race-free boundary:** Using consensus block height:
-  * `GuardUnbindInitiate` (owner-only, requires `unbindDelay > 0`, no active
-    `pending`, and `blockHeight >= cancelCooldown`) creates `PendingUnbind` with
-    `requestId = nextRequestId`, `nextRequestId += 1`, and
-    `expiresAt = blockHeight + unbindDelay`.
-  * `GuardUnbindCancel(requestId)` (guard-signed, sponsorable) is valid iff
-    `blockHeight < pending.expiresAt`. It clears `pending` and sets
-    `cancelCooldown = blockHeight + CANCEL_COOLDOWN_BLOCKS` (e.g., 241,920
-    blocks ≈ 7 days) so a compromised ECDSA key cannot force the offline Guard
-    onto a zero-cost continuous-cancel treadmill.
-  * `GuardUnbindFinalize` (permissionless) is valid iff
-    `blockHeight >= pending.expiresAt`. It transitions `BucketGuardV2` to a
-    tombstone (`algID = 0`, `publicKey = empty`, `generation += 1`,
-    `pending = nil`, `guardNonce` and `nextRequestId` retained), restoring
-    legacy ECDSA staking control.
-* **Cross-op behavior on Class B while `PendingUnbind` is active:**
-  * Guard-signed `ROTATE`, `TRANSFER` (with `newGuard` or `clearGuard`), and
-    `WITHDRAW` (§6) remain permitted and automatically clear `pending` (the
-    Guard itself is actively authorizing the transition).
-  * Guard-signed `UNSTAKE`, `CHANGE_CANDIDATE`, and `RESTAKE` preserve
-    `pending`.
-  * Re-binding a cleared Class B tombstone preserves `generation`, `guardNonce`,
-    `nextRequestId`, and `cancelCooldown`, and sets a fresh immutable
-    `unbindDelay` committed in the new `ACCEPT` PoP.
-* **Independence from PoS timers:** Completing `GuardUnbindFinalize` on Class B
-  restores `Owner` staking authority ONLY; it MUST NOT bypass native staking
-  maturity, `autoStake`, or the native withdrawal waiting period.
-* **IIP-59 auto-compounding isolation (single deterministic rule):** While a
-  Class B bucket has an active `PendingUnbind`, system-level
-  `AddDepositForCompound` MUST skip auto-depositing into that bucket (leaving
-  the epoch reward in the voter's standard claimable reward balance) without
-  reverting the epoch reward batch and without incrementing `guardNonce`.
-* **Post-quantum destination alignment (IIP-64):** Under `ParamsV1`/`ParamsV2`,
-  `GuardedBucketOp` credits 20-byte ECDSA addresses. Full end-to-end
-  post-quantum migration of Class B funds upon CRQC availability relies on
-  IIP-64 (ML-DSA post-quantum EOA accounts) or migrating into a newly guarded
-  bucket; future parameter versions MAY admit IIP-64 post-quantum addresses
-  directly in `recipient` without changing the length-prefixed transcript layout
-  (§6).
-
-#### 13.5 Class A and Draft 5 transcript domain separation
-
-Class A uses dedicated FIPS 205 contexts distinct from Class B (§7), preventing
-any cross-class signature replay:
-
-| Message | Signed by (SLH-DSA) | `ctx` (ASCII) |
-|---|---|---|
-| `VAULT_CALL` | Class A `Guard` key | `IoTeX-PQ-Vault-Call-v1` (22 bytes) |
-| `VAULT_ACCEPT` | incoming Class A `Guard` key | `IoTeX-PQ-Vault-Accept-v1` (24 bytes) |
-| `GUARD_CANCEL` | Class B `Guard` key | `IoTeX-PQ-Bucket-Cancel-v1` (25 bytes) |
-
-Using the canonical big-endian encoding rules of §7 (where `(N)` always denotes
-exact byte width, `uint256` is fixed 32-byte big-endian, and `bytes(x)` is
-`uint32_be(len(x)) || x`; `bucketClass` is `uint32` with value `1` for Class A
-and `2` for Class B):
-
-```
-VAULT_CALL   = qsbDomain(32) || uint32 bucketClass || uint64 vaultIndex
-             || owner(20) || guardKeyID(32) || uint64 generation
-             || uint64 guardNonce || uint64 deadline
-             || uint64 anchorHeight || anchorHash(32) || uint32 op
-             || uint256 amount || bytes(recipient) || bytes(newOwner)
-             || uint8 hasNewGuard || [uint32 algID || bytes(publicKey)]   // iff hasNewGuard == 0x01
-             || bytes(sponsor)
-
-VAULT_ACCEPT = qsbDomain(32) || uint32 bucketClass || uint64 vaultIndex
-             || uint64 ownerTxNonce || uint64 newGeneration || resultingOwner(20)
-             || uint64 unbindDelay || uint32 algID || bytes(publicKey)
-             || callHash(64)
-
-ACCEPT_B_V2  = qsbDomain(32) || uint32 bucketClass || uint64 bucketIndex
-             || uint64 newGeneration || resultingOwner(20) || uint64 unbindDelay
-             || uint32 algID || bytes(publicKey) || callHash(64)
-
-GUARD_CANCEL = qsbDomain(32) || uint32 bucketClass || uint64 bucketIndex
-             || uint64 generation || uint64 requestId || uint64 deadline
-             || uint64 anchorHeight || anchorHash(32) || bytes(sponsor)
-```
-
-* **`VAULT_CALL` `op` values and field rules:** `1 = VAULT_WITHDRAW`,
-  `2 = VAULT_ROTATE_OWNER`, `3 = VAULT_ROTATE_GUARD`,
-  `4 = VAULT_REVOKE_SIGNATURES`. Unused op-specific fields MUST be empty/zero
-  (rejected in stateless validation, matching §9.1); `hasNewGuard` MUST be
-  `0x00` or `0x01` (and `0x01` only for `op = 3`). `deadline`, `anchorHeight`,
-  and `anchorHash` enforce the exact normative checks of §6 and §9.2. For
-  co-signed ops (`op = 1, 2, 3`), `sponsor` MUST be empty or equal `owner`
-  (since the outer sender MUST be `owner`); for guard-only `op = 4` and
-  `GUARD_CANCEL`, `sponsor` follows §6's arbitrary-sponsor / bearer rules.
-* **`VAULT_ACCEPT.callHash`:** `0^64` (64 zero bytes) for `VaultCreate` (with
-  `vaultIndex = 0` and `ownerTxNonce` = outer tx nonce); `SHA-512(VAULT_CALL)`
-  for `VaultRotateGuard` (with actual `vaultIndex` and `ownerTxNonce = 0`).
-* **Per-operation state write-set (normative):**
-
-| Operation | `owner` | `publicKey` | `generation` | `guardNonce` | `nextRequestId` | `pending` | `cancelCooldown` |
-|---|---|---|---|---|---|---|---|
-| `VaultCreate` | set | set | `1` | `0` | `1` | `nil` | `0` |
-| `VaultAddDeposit` | — | — | — | — | — | `nil` | — |
-| `VaultWithdraw` (partial) | — | — | — | `+1` | — | unchanged | — |
-| `VaultWithdraw` (full) | deleted | `empty` | `+1` | `+1` | — | `nil` | — |
-| `VaultRotateOwner` | `newOwner` | — | `+1` | `+1` | — | `nil` | — |
-| `VaultRotateGuard` | — | `newKey` | `+1` | `+1` | — | `nil` | — |
-| `VaultRevokeSignatures` | — | — | — | `+1` | — | unchanged | — |
-| `VaultInitiateExit` | — | — | — | — | `+1` | set | — |
-| `VaultCancelExit` | — | — | — | — | — | `nil` | — |
-| `VaultFinalizeExit` | deleted | `empty` | `+1` | — | — | `nil` | — |
-| `GuardUnbindInitiate` (B) | — | — | — | — | `+1` | set | — |
-| `GuardUnbindCancel` (B, active) | — | — | — | — | — | `nil` | `height+CD` |
-| `GuardUnbindFinalize` (B) | — | `empty` | `+1` | — | — | `nil` | — |
-| Class B `ROTATE` / `TRANSFER` / `WITHDRAW` | per §9.4 | per §9.4 | `+1` (or del) | `+1` | — | `nil` | — |
-
-New Draft 5 receipt statuses (to be allocated in `iotex-proto` alongside
-§9.5): `ErrClassMismatch`, `ErrVaultUnbinding`, `ErrVaultClosed`,
-`ErrAlreadyUnbinding`, `ErrUnbindNotElapsed`, `ErrUnbindElapsed`,
-`ErrCancelCooldown`, `ErrStaleRequestId`, `ErrFutureRequestId`,
-`ErrBelowMinBalance`. Default Draft 5 parameters (`UNBIND_DELAY_BLOCKS =
-3,110,400`, `CANCEL_COOLDOWN_BLOCKS = 241,920`, `MIN_VAULT_BALANCE = 100 IOTX`
-= `10^20` Rau), `QSBSizeV2` entries, protobuf oneof IDs, ABI selectors, and
-updated test vectors MUST be finalized in `ParamsV2` and
-`assets/iip-qsb/vectors/` before this IIP leaves Draft.
-
-* **Mempool pre-verification and `eth_estimateGas` preflight (non-consensus):**
-  The mempool admission policy of §9.6 extends to all Class A vault and Class B
-  recovery actions: nodes SHOULD execute cheap state/counter/anchor checks
-  followed by SLH-DSA verification before admitting or gossiping 16–32 KB
-  actions. Similarly, Web3 `eth_estimateGas` SHOULD run the same read-only
-  preflight check and return an explicit RPC error for deterministically failing
-  vault/guard calls rather than returning intrinsic gas. Web3 clients MUST check
-  `receipt.status == 1` for success (native rejections may surface non-zero
-  IoTeX `ReceiptStatus` codes such as `216–221`).
-
-#### 13.6 Adversarial model summary
-
-At the protocol layer, the chain observes only two cryptographic principals —
-`Owner (ECDSA)` and `Guard (SLH-DSA)` — across four failure/adversary states:
-
-1. **Compromised or adversarial `Owner`:** On Class B, `Guard` cancels
-   malicious recovery requests indefinitely (`Guard > Owner`), bounded by
-   `CANCEL_COOLDOWN_BLOCKS` against griefing. On Class A, unilateral exit is
-   bounded by a mandatory T+90-day public cooldown during which legitimate
-   `Owner` + `Guard` may co-sign an immediate sweep to a safe `recipient`.
-2. **Adversarial `Guard`:** On Class A, `Guard` cannot move funds, alter
-   `owner`, or extend/cancel the T+90-day cooldown (`Owner > Guard`).
-3. **Unavailable / lost `Guard`:** On Class A (and Class B when `unbindDelay > 0`),
-   `Owner` recovers full control after 90 days, eliminating permanent deadlock.
-4. **Lost / deprecated `Owner` (CRQC availability):** On Class B, `Guard`
-   retains full independent authority to manage and migrate funds without an
-   ECDSA signature. On Class A, losing the `Owner` key permanently freezes the
-   vault (by design, preventing unilateral external custodian seizure).
+* Wallets MUST bind with `unbindDelay = 0` unless the user explicitly asks for
+  a recovery window (§5.1).
+* Before binding with a window, wallets MUST tell the user that protection then
+  requires the guard to stay online: after an ECDSA break, an attacker can make
+  an unbind request, and the bucket is lost unless the guard cancels it, or
+  turns the window off, before it matures. Without a window, binding before
+  compromise is enough.
+* Wallets SHOULD watch the INITIATE events (§11) of the buckets they manage and
+  alert the user at once, with the height at which the request matures.
+* Wallets SHOULD offer to turn the window off with a ROTATE to the same key
+  (§5.1), and SHOULD recommend it once an ECDSA break looks close.
+* Wallets and explorers SHOULD show whether a bucket has a window, whether a
+  request is pending, and its `unbindExpiresAt`.
 
 ## Rationale
 
@@ -1598,13 +1462,45 @@ choice is the security category and the on-chain size.
 
 * **Guard record, not a new owner.** The owner, bucket index, voting, and rewards
   keep working unchanged. The guard is an additional lock.
-* **No ECDSA escape hatch on default Class B, and no protocol-wide emergency
-  mode.** On Class B with the default `unbindDelay = 0`, any ECDSA path to
-  remove a guard is a path an attacker could use; `clearGuard` is
-  guard-authorized, not an ECDSA path, and losing the guard key is mitigated by
-  deriving it from a seed (§12) or opting into `unbindDelay = UNBIND_DELAY_BLOCKS`
-  (§13.4). Class A vaults (§13.3) intentionally grant `Owner > Guard` with a
-  mandatory T+90-day unilateral exit for institutional co-custody.
+* **No ECDSA escape hatch by default, and no emergency mode.** Any ECDSA path
+  to remove a guard is a path an attacker could use. `clearGuard` is
+  guard-authorized, not an ECDSA path; it deliberately returns the bucket to
+  ECDSA control and is covered in Security Considerations. Losing the guard key
+  is mitigated by deriving it from a seed (§12). The recovery window (§5.1) is
+  the one ECDSA path, and exists only on buckets whose owner chose it.
+* **The recovery window is opt-in and can only be lowered.** It turns the
+  guard's protection against an ECDSA break into protection that holds only
+  while the guard responds (Security Considerations). It is useful while ECDSA
+  is safe and the main risk is losing the guard key, and harmful once an ECDSA
+  break is close. The guard can therefore turn it off with one action, and
+  nothing turns it back on short of clearing and rebinding the guard. A
+  one-way switch gives a simple guarantee: once a bucket shows
+  `unbindDelay = 0`, no later signature, whether tricked out of a signing
+  device or produced by a confused wallet, can reopen the ECDSA path for that
+  binding. A dedicated "turn off" op would save one verification (about
+  1.8 IOTX) over a ROTATE to the same key, but would add an op for an action
+  taken at most once per binding.
+* **The window is accepted in ACCEPT_R, under its own context.** The incoming
+  key consents to the window it is installed with. Otherwise an attacker who
+  already holds the owner's ECDSA key could take an honest BIND from the
+  mempool and send it with a window; the bucket would show the owner's own key
+  while being open to the attacker. A separate context, rather than a new field
+  in ACCEPT, keeps ACCEPT unchanged for buckets without a window and keeps the
+  two messages apart without relying on their lengths.
+* **No request ID.** A CANCEL_UNBIND is bound to its request by `generation` and
+  `nonce`. Every transition that ends a pending request (CANCEL_UNBIND, ROTATE,
+  TRANSFER, WITHDRAW, FINALIZE) advances `nonce` or `generation` or deletes the
+  record, so at most one request is ever pending under a given pair of counter
+  values. An executed cancel cannot be replayed, and a signed cancel cannot
+  reach a request made after the counters changed. A CANCEL_UNBIND signed before
+  any request exists cancels one made during its lifetime (at most
+  `MAX_DEADLINE_WINDOW` from its anchor), which is what its signer asked for.
+  No ECDSA action advances `nonce` (§4), so the owner key cannot invalidate a
+  signed cancel. A separate counter would add a field to the record and the
+  transcript without closing any further case.
+* **Cancel cooldown.** `CANCEL_COOLDOWN_BLOCKS` keeps an owner from making a new
+  request right after a cancel, and so limits how often the guard has to sign.
+  It does not end repeated requests; turning the window off does.
 * **Explicit operations instead of wrapping existing actions.** Wrapping the
   existing actions would require signing over a byte encoding that does not
   uniquely identify the operation (`Unstake` and `WithdrawStake` share one
@@ -1639,8 +1535,15 @@ choice is the security category and the on-chain size.
 ## Backward Compatibility
 
 The guard is opt-in. Unguarded buckets and every existing action on them behave
-exactly as before. Indexers see two new action types, new receipt statuses, and
+exactly as before. Indexers see three new action types, new receipt statuses, and
 one new event.
+
+The recovery window is additive to Draft 4 of this IIP. A bucket bound without
+a window (`unbindDelay = 0`) has the Draft 4 actions, transcripts, record
+bytes, sizes, gas, events, and query results: every new field is zero and
+omitted, ACCEPT is unchanged, and the Draft 4 vectors remain valid. Only
+actions that use the window add new bytes: the `unbindDelay` fields, ACCEPT_R,
+CANCEL_UNBIND (op 7), and `UnbindBucketGuard`.
 
 ## Test Cases
 
@@ -1722,30 +1625,35 @@ The following must be covered before activation:
   `assets/iip-qsb/vectors/vectors.json`, generated by `qsb_vectors.py` in the
   same directory with the Python standard library only, independently of the
   reference implementation, whose tests assert the same values.
-* **Draft 5 invariants (§13):**
-  * Non-convertibility: every path attempting to convert Class B → Class A or
-    Class A → Class B fails.
-  * Nonce isolation: Owner-only deposits, IIP-59 auto-compounding, and
-    `GuardUnbindInitiate` MUST NOT increment `guardNonce` or invalidate a
-    pending `GuardUnbindCancel` bound to `requestId`.
-  * Class A lifecycle: `VaultAddDeposit`, `VaultRotateOwner`, and
-    `VaultRotateGuard` revert in `Unbinding`; partial co-signed `VaultWithdraw`
-    during `Unbinding` preserves `expiresAt` and enforces `MIN_VAULT_BALANCE`;
-    full withdrawal or `VaultFinalizeExit` (`blockHeight >= expiresAt`)
-    permanently closes the vault with a tombstone; `VaultFinalizeExit` credits
-    only the recorded `owner`; unilateral Guard transfer/withdrawal/cancel
-    fails; `VaultRevokeSignatures` increments `guardNonce` without altering
-    `expiresAt`.
-  * Class B recovery boundary: `GuardUnbindCancel` succeeds at `expiresAt - 1`
-    (setting `cancelCooldown`) and fails at `expiresAt`; `GuardUnbindFinalize`
-    fails at `expiresAt - 1` and succeeds at `expiresAt`; `GuardUnbindCancel`
-    for an already-cleared `requestId < nextRequestId` succeeds idempotently and
-    reverts for `requestId >= nextRequestId`; IIP-59 auto-compounding skips
-    buckets with an active `PendingUnbind` without aborting epoch reward
-    settlement.
-  * Cross-class domain separation: a `VAULT_CALL` / `VAULT_ACCEPT` signature
-    MUST fail on Class B, and a Class B `CALL` / `ACCEPT` / `GUARD_CANCEL`
-    signature MUST fail on Class A.
+* **Draft 4 identity:** with `unbindDelay = 0`, every Draft 4 transcript,
+  size, gas, record-encoding, and event vector is unchanged.
+* **Recovery window:**
+  * BIND with a window: ACCEPT_R accepted; an ACCEPT signed under the other
+    context for the declared `unbindDelay` rejected, in both directions;
+    `unbindDelay` other than 0 and `UNBIND_DELAY_BLOCKS` (invalid action).
+  * INITIATE by a non-owner (`ErrUnauthorizedOperator`), on a bucket without a
+    window (`ErrGuardScope`), with a request pending (`ErrAlreadyUnbinding`),
+    and before `cancelCooldown` (`ErrCancelCooldown`).
+  * Boundaries: CANCEL_UNBIND succeeds at `unbindExpiresAt − 1` and sets
+    `cancelCooldown`, and fails at `unbindExpiresAt`; FINALIZE fails at
+    `unbindExpiresAt − 1` and succeeds at `unbindExpiresAt`; every op fails
+    with `ErrUnbindElapsed` from `unbindExpiresAt` until FINALIZE.
+  * CANCEL_UNBIND with no request pending (`ErrNotUnbinding`); replay of an
+    executed CANCEL_UNBIND (`ErrGuardMismatch`); a CANCEL_UNBIND signed before
+    the request cancels it.
+  * ROTATE to the same key with `unbindDelay = 0` clears a pending request and
+    zeroes the window fields; ROTATE or TRANSFER that tries to raise the window
+    (`ErrGuardScope`); TRANSFER clears a pending request; UNSTAKE,
+    CHANGE_CANDIDATE, and RESTAKE keep it.
+  * FINALIZE leaves a tombstone with fields 6–8 zero, after which legacy
+    actions work and a rebind starts from fresh window fields.
+  * `nonce` is not advanced by `DepositToStake` from a non-owner, by IIP-59
+    compounding, by INITIATE, or by FINALIZE; compounding into a bucket with a
+    pending request succeeds.
+  * The record decoder rejects non-zero `unbindExpiresAt` or `cancelCooldown`
+    with `unbindDelay = 0`.
+  * Size, gas, and ABI vectors for the new fields, methods, and action, and
+    event vectors for ops 7–9.
 
 ## Implementation
 
@@ -1779,6 +1687,7 @@ The transcript, size, gas, and KDF vectors were computed independently of the
 Go code. The implementation has run every op end to end on a test network.
 
 Not yet done:
+* the recovery window (§5.1). A bucket without a window behaves as implemented;
 * the fork is gated by a work-in-progress flag, not a named `QSBHeight`;
 * the mempool policy (§9.6) and the optional `BUCKETS_BY_GUARD_KEY` index
   (§11);
@@ -1850,8 +1759,9 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
   not a recovery path for a lost guard key. A clear to a contract or protocol
   address is rejected (§6), because such a bucket could not be managed
   afterwards.
-* **Lost guard key.** The bucket is permanently locked. This is mitigated by the
-  seed-derived key (§12).
+* **Lost guard key.** Without a recovery window the bucket is permanently
+  locked. This is mitigated by the seed-derived key (§12), and, for owners who
+  accept its cost, by the recovery window (§5.1).
 * **Bearer authorizations and sponsor griefing.** An op with an empty `sponsor`
   can be submitted by anyone until its deadline; the anchor and
   `MAX_DEADLINE_WINDOW` bound the exposure from signing time (§6). A copied op
@@ -1873,64 +1783,92 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
   ACVP vectors, decoding MUST be fuzzed, and the implementation SHOULD receive an
   external audit before activation. Two independent implementations with
   differential fuzzing are RECOMMENDED for consensus verification.
-* **Class A and optional Class B recovery security scope.** Because Class A
-  permits unilateral ECDSA exit after `UNBIND_DELAY_BLOCKS` (90 days), it
-  provides **SLH-DSA co-authorization plus a 90-day public time-delay defense**
-  (during which legitimate `Owner` + `Guard` may co-sign an immediate sweep to a
-  safe `recipient`, noting that if the ECDSA key itself is compromised an
-  attacker may still race on the outer ECDSA account nonce), not permanent
-  immunity to an ECDSA key compromise. Similarly, Class B with `unbindDelay > 0`
-  relies on Guard liveness to submit `GuardUnbindCancel` within the 90-day
-  window. Users requiring unconditional post-quantum protection against an ECDSA
-  break MUST use Class B with `unbindDelay = 0`.
-* **Block-level SLH-DSA congestion and `GuardUnbindCancel` liveness.** Because
-  each SLH-DSA-SHA2-192s signature is 16,224 bytes, sustained congestion or
-  deliberate block filling with valid PQ operations can delay
-  `GuardUnbindCancel` transactions on Class B. Nodes SHOULD enforce strict
-  pre-verification mempool admission (§9.6), per-sender/per-bucket rate limits,
-  and prioritization for valid `GuardUnbindCancel` operations referencing an
-  active `PendingUnbind`.
-* **Explorer and UI disclosure for Class A.** Block explorers and wallets MUST
-  NOT label a Class A vault as permanently locked; they SHOULD clearly display
-  its Class A co-custody status, whether a `PendingUnbind` is active, and its
-  exact `expiresAt` block height.
-* **Class B Guard delegation warning.** Because Class B grants `Guard > Owner`
-  sovereignty, delegating a Class B guard key to an untrusted third party grants
-  that party unilateral control over the bucket. Third-party co-custody MUST use
-  Class A vaults.
+* **The recovery window needs a live guard.** Without a window, a bucket bound
+  before an ECDSA break stays protected with no further action. With one, an
+  attacker who breaks the owner's key can make an unbind request, and the
+  bucket returns to the attacker's ECDSA control `unbindDelay` blocks later
+  unless the guard cancels the request or turns the window off first. The
+  guarantee changes from "bind before compromise" to "bind before compromise,
+  and keep the guard online": it holds only while the guard key holder watches
+  the chain, can sign, and can get an op included. Users who want the
+  guarantee of this IIP without conditions MUST NOT enable the window, and
+  wallets MUST say so before enabling it (§12.5).
+* **Repeated unbind requests.** The attacker can make a new request each time
+  `cancelCooldown` passes. Each request costs the attacker one small ECDSA
+  action (about 10,500 gas) and the guard one ~16 KB CANCEL_UNBIND (about
+  1.8 IOTX), and missing one window loses the bucket. The cooldown limits the
+  rate, to one request per `CANCEL_COOLDOWN_BLOCKS` after each cancel, but does
+  not end it. The way out is to turn the window off: a ROTATE to the same key
+  with `unbindDelay = 0` (about 3.6 IOTX, once) clears the pending request and
+  removes the ECDSA path for good. Owners SHOULD turn the window off once an
+  ECDSA break looks close, which is when the window turns from a safety net
+  into an attack path. Cancelling late in each window means fewer cancels,
+  at a higher risk of missing the deadline (next item).
+* **Inclusion before `unbindExpiresAt`.** A cancel works only if it is included
+  before `unbindExpiresAt`. Sustained block filling with large valid actions,
+  or block producers that censor guarded actions for the rest of the window,
+  could let a request mature. The guard SHOULD act early in the window, not near
+  its end. The mempool policy (§9.6) keeps invalid 16 KB actions out of blocks,
+  but this remains a residual risk that rests on honest block producers
+  including the cancel within about 90 days.
+* **What an attacker controls in the recovery actions.** `UnbindBucketGuard`
+  carries only `bucketIndex` and `step`. INITIATE requires the owner as sender,
+  and FINALIZE depends only on state and height, so a third party gains nothing
+  by sending either; on a bucket without a window both only fail at the
+  sender's cost. A CANCEL_UNBIND is a guard-signed op with the bindings of §7.
+  A bearer cancel can be submitted by anyone, which only carries out what the
+  guard signed. It stops being valid at its deadline, or as soon as another
+  guard op advances the counters. `NewGuard.unbindDelay` is chosen by the incoming key and can only keep or
+  remove the window.
+* **Third-party guards.** The guard has full authority over the bucket.
+  Delegating a guard key to a third party gives that party unilateral control.
+  Co-custody with a third party is the subject of the separate vault draft
+  (`iip-draft-qsb-vaults.md`).
 
 ## Revision History
 
-**Draft 5 (2026-11-20)** introduces Class A non-staking co-custody vaults and
-hardens the state machine, nonce isolation, and recovery semantics. **All
-transcript, size, and gas vectors will be updated in `ParamsV2` before leaving
-Draft.**
+**Draft 5 (2026-11-20, revised 2026-12-01)** adds an optional recovery window
+against loss of the guard key. Draft 4 was never activated, so its layout is
+extended in place rather than replaced. Buckets without a window are unchanged:
+**the Draft 4 transcript, size, gas, and record vectors remain valid**, and new
+vectors are needed only for the window.
 
-* Simple Summary, Abstract, Motivation, §13: defines two strictly
-  non-convertible native bucket classes sharing the same SLH-DSA-SHA2-192s
-  (`0x12`) verification engine — **Class B** (PoS staking bunker,
-  `Guard > Owner`, no emergency exit) and **Class A** (zero-yield, zero-voting
-  co-custody vault under `_vaultBucket = 10`, `Owner > Guard`, T+0 co-signed
-  `VaultWithdraw` to explicit `recipient` and `amount`, mandatory T+90-day
-  unilateral `VaultInitiateExit`).
-* §13.2: supersedes §4's `BucketGuard` with `BucketGuardV2`, isolating
-  `guardNonce` from owner-only/compounding actions and adding monotonic
-  `nextRequestId` to prevent nonce-starvation attacks and support idempotent
-  `GuardUnbindCancel`.
-* §13.3: specifies the complete Class A state machine (`Active -> Unbinding ->
-  Closed`), `MIN_VAULT_BALANCE`, forbids `VaultAddDeposit` / `VaultRotateOwner`
-  / `VaultRotateGuard` during `Unbinding`, permanently closes vaults upon
-  `VaultFinalizeExit` (retaining tombstones), and adds `VaultRevokeSignatures`
-  and `VaultRotateOwner`.
-* §13.4: adds optional T+90-day recovery for Class B (`GuardUnbindInitiate`,
-  `GuardUnbindCancel` with `CANCEL_COOLDOWN_BLOCKS`, `GuardUnbindFinalize`)
-  with deterministic `blockHeight < expiresAt` vs `blockHeight >= expiresAt`
-  semantics, deterministic IIP-59 auto-compounding skip during `PendingUnbind`,
-  and alignment with IIP-64 (ML-DSA EOAs).
-* §13.5, §13.6, Security Considerations, Test Cases: adds dedicated FIPS 205
-  contexts (`IoTeX-PQ-Vault-Call-v1`, `IoTeX-PQ-Vault-Accept-v1`,
-  `IoTeX-PQ-Bucket-Cancel-v1`), exact transcript encodings, four-state
-  adversarial model, and Draft 5 test invariants.
+The first version of Draft 5 (iips#92, 2026-11-20) defined two bucket classes in
+a new §13: Class A non-staking co-custody vaults, and Class B, the guarded
+bucket of Draft 4 with an optional recovery window and split counters. After
+review it was revised as follows:
+
+* Class A vaults move to a separate draft, `iip-draft-qsb-vaults.md`, with
+  their own threat model and open issues. The Abstract and Motivation return to
+  the staking bucket, and the Abstract again states that no EVM precompile is
+  needed.
+* §13 is removed and the recovery window is folded into the existing sections.
+  There are no bucket classes, and `bucketClass` and `ErrClassMismatch` are
+  dropped: the key prefix and the context strings already identify the object.
+* §4: the record keeps its name and fields 1–5 and gains `unbindDelay`,
+  `unbindExpiresAt`, and `cancelCooldown` (fields 6–8, zero and omitted
+  without a window). `nonce` is not renamed: it already advanced only on
+  guard-authorized ops, and §4 now says so. `DepositToStake` is listed as open
+  to any account, as in §10 and the reference implementation.
+* §5, §5.1, §6, §7: BIND, ROTATE, and TRANSFER with `newGuard` carry the
+  resulting `unbindDelay`, consented to by the incoming key in ACCEPT_R under
+  the new context `IoTeX-PQ-Bucket-AcceptRecovery-v1`; ACCEPT is unchanged.
+  The new action `UnbindBucketGuard` (INITIATE, FINALIZE) and the op
+  CANCEL_UNBIND (7) replace `GuardUnbindInitiate`, `GuardUnbindFinalize`, and
+  `GuardUnbindCancel`, its `GUARD_CANCEL` transcript, and `nextRequestId`; a
+  cancel is bound to its request by `generation` and `nonce` (Rationale). The
+  window can only be kept or turned off after BIND; a ROTATE to the same key
+  turns it off. From `unbindExpiresAt` on, every op fails with
+  `ErrUnbindElapsed`.
+* §8, §9, §11: `UNBIND_DELAY_BLOCKS` and `CANCEL_COOLDOWN_BLOCKS` join
+  `ParamsV1`; the new fields are covered by `QSBSizeV1`; the write-set table
+  of §9.4 is complete; the new receipt statuses are proposed as 222–226 and the
+  oneof as 61; the event gains op codes 7–9; the query API and Web3 ABI are
+  extended without changing the Draft 4 methods.
+* §10: the rule that skipped IIP-59 compounding into a bucket with a pending
+  request is removed; §10 gives the reason.
+* §12.5, Security Considerations, Test Cases: wallet requirements for the
+  window, repeated unbind requests and guard liveness, and the matching tests.
 
 **Draft 4 (2026-11-03, revised 2026-11-09)** settles the Draft 3 review topics
 raised in the IIP discussion. **All transcript and size/gas vectors change.**
