@@ -479,7 +479,10 @@ contract PQKeyRegistry {
     // Path 1 (T-governance-only): dual-signature registration for
     // accounts whose ECDSA public key is ALREADY exposed. For unexposed accounts
     // this path MUST NOT be used (it de-anonymizes the account; see §2.6, §4.6).
+    // Supports permissionless relayer/sponsor submission (`msg.sender` may be any
+    // gas-paying relayer when `addr` is authenticated by `ecdsaSignature` + `pqSignature`).
     function registerDualSignature(
+        address addr,
         uint8   algorithmId,
         bytes calldata pqPublicKey,
         bytes calldata pqSignature,     // over registration_hash (§4.2)
@@ -488,10 +491,14 @@ contract PQKeyRegistry {
 
     // Path 2 (T-break-sound; RECOMMENDED default for unexposed accounts):
     // zkSTARK proof binding the address to the PQ key without revealing the EC key.
+    // MUST accept permissionless relayer/sponsor submission (`msg.sender` pays gas)
+    // so an unexposed cold wallet never has to send a legacy ECDSA transaction or
+    // hold native IOTX gas prior to upgrading.
     function registerWithProof(
+        address addr,
         uint8   algorithmId,
         bytes calldata pqPublicKey,
-        bytes calldata starkProof,      // per §4.9
+        bytes calldata starkProof,      // per §4.9 (binds addr, registrationNonce, chain_id, registry, pqPublicKey)
         bytes32 addressHash             // Keccak-256 address binding (public input)
     ) external;
 
@@ -528,6 +535,16 @@ contract PQKeyRegistry {
     // contract exposes no permissionless, network-wide flip.
     function activatePQOnly() external;
 
+    // Relayer-sponsored PQ-only activation: any gas-paying sponsor MAY submit on
+    // behalf of `addr` with a domain-separated signature from `addr`'s active
+    // registered PQ key (binding chain_id, registry, addr, registrationNonce, deadline).
+    // Increments `registrationNonce` to prevent replay.
+    function activatePQOnlyWithSignature(
+        address addr,
+        uint64  deadline,
+        bytes calldata pqSignature
+    ) external;
+
     // Single-scheme rotation only; MUST reject hybrid-required accounts.
     // Requires a valid signature by the CURRENT registered PQ key.
     function rotateKey(uint8 newAlgorithmId, bytes calldata newPqPublicKey,
@@ -551,6 +568,7 @@ This derivation is domain-separated from secp256k1 address derivation, so a nati
 * The `registration_nonce` in `registration_hash` (§4.2) MUST be the current `registrationNonce` for the address and MUST be incremented on every successful registration/rotation, preventing replay of a registration signature.
 * `activatePQOnly` MUST be access-controlled as written (self or recovery delegate) and MUST NOT be callable permissionlessly. An irreversible, permissionless state flip would be a protocol-level hazard.
 * The dual-signature path (`registerDualSignature`) follows Kiraz–Kardas Scenario A and is **T-governance-only** (§2.2). The zkSTARK path (`registerWithProof`) follows Scenario B and is the **RECOMMENDED default** for any account whose public key is not already on-chain.
+* **Sponsored / relayer-paid gasless registration (new in Revision 11).** `registerWithProof`, `registerDualSignature`, and `activatePQOnlyWithSignature` MUST NOT require `msg.sender == addr`. Allowing any third-party relayer or paymaster to pay gas is **required for unexposed cold wallets**: if a hash-hidden account had to submit `registerWithProof` itself, its outer legacy transaction would publish its `secp256k1` public key on-chain and defeat Path 2's privacy. Every sponsored call MUST authenticate `addr` cryptographically (via STARK proof or domain-separated signatures binding `chain_id`, `address(this)`, `addr`, `registrationNonce`, and `deadline` where applicable) and increment `registrationNonce` atomically on success.
 * **De-anonymization warning (normative).** `registerDualSignature` publishes a recoverable ECDSA public key. Using it for a hash-hidden account converts a bunker-protected account into an at-rest-exposed one. Wallets MUST warn and MUST default to `registerWithProof` for unexposed accounts.
 
 ### 4.6 Hash-Hidden Account Migration Path
@@ -1211,6 +1229,10 @@ To be developed as open-source public goods (repository links MUST be added here
 ## 19. Changelog
 
 
+
+### Revision 11 (2026-12-04)
+
+64. **Added relayer-sponsored gasless PQ registration & PQ-only activation (§4.5):** updated `PQKeyRegistry` (`registerWithProof`, `registerDualSignature`, and new `activatePQOnlyWithSignature`) so any gas-paying relayer or paymaster can submit PQ upgrade transactions on behalf of an account—preventing unexposed cold wallets from having to fund gas or broadcast a legacy ECDSA transaction that would reveal their public key on-chain.
 
 ### Revision 10 (2026-12-03)
 
