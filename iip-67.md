@@ -7,6 +7,7 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-12-04
+Revised: 2026-12-04 (Draft 2)
 Requires: 64, 65, 66
 ```
 
@@ -47,23 +48,31 @@ This IIP introduces the **IoTeX Cryptographic Immune System** across four
 interlocking components:
 
 * **BunkerNet Chain Profile (§2):** A domain-separated public IoTeX network
-  (`ChainID = 4691`) running `IIP-66`, `IIP-65`, and `IIP-64` with `EIP-4844`
+  (`BUNKERNET_EVM_CHAIN_ID = 4691`, `BUNKERNET_NATIVE_CHAIN_ID = 3`) running
+  `IIP-66`, `IIP-65`, and `IIP-64` with `EIP-4844`
   (`0x03`/`0x0a`) disabled and `go-libp2p` `X25519MLKEM768` enforced.
 * **Deterministic `RV64IM` Cipher Sandbox and `CipherRegistry` (§3):** Extends
   the `uint8` algorithm identifiers of `IIP-64` to a backward-compatible
   `uint16` namespace (`0x0001..0x00FF` native fast-paths, `0x0100..0x7FFF`
   governed pluggable schemes, `0x8000..0xFFFF` permissionless `BunkerNet` arena
-  schemes) backed by deterministic, instruction-metered `RV64IM` bytecode.
+  schemes) backed by deterministic, instruction-metered `RV64IM` bytecode at
+  sandbox precompile `0x67000C`.
 * **Permissionless Bounty Vaults (§4):** Defines `BountyVaultRegistry` with
   three cryptanalytic game modes (`SIG_EUF_CMA`, `HASH_COLLISION`, and
   `HASH_SECOND_PREIMAGE`), on-chain positive/negative creation self-tests to
   prevent unclaimable "fake verifier" honeypots, and a front-running-resistant
-  two-phase commit–reveal claim flow.
+  two-phase commit–reveal claim flow with bounded quadratic bonds, at most 16
+  concurrent unrevealed commits, and withdrawal blocked until pending commits
+  are resolved. Self-tests use a post-registration blockhash anchor.
 * **Scheme Lifecycle and Emergency Circuit Breaker (§5):** Defines normative
   graduation criteria (`SHADOW` -> `COMBINER_ONLY` -> `ACTIVE`) and an emergency
   `QUARANTINED` transition authorized by active Roll-DPoS delegate supermajority
-  (`>= 16/24`) that isolates broken primitives across `IIP-64`, `IIP-65`, and
-  `IIP-66` without a client hard fork.
+  (`>= 17/24`) that isolates broken primitives across `IIP-64`, `IIP-65`, and
+  `IIP-66` without a client hard fork. Unilateral hybrid rotation is strictly
+  one-way from a surviving `TIER_2_ANCHOR`; the conservative SLH-DSA floor is
+  `SLH-DSA-SHA2-192s` (NIST Category 3). EVM transcripts bind
+  `uint64_be(evmChainId)` (`4691`), while native `IIP-65` / `IIP-66` envelopes
+  bind `uint32_be(nativeChainId)` (`3`) per their respective specifications.
 
 ## Motivation
 
@@ -120,23 +129,30 @@ interpreted as described in RFC 2119.
 
 | Parameter | Value | Description |
 | :--- | :--- | :--- |
-| `BUNKERNET_CHAIN_ID` | `4691` (`0x1253`) | Dedicated EVM & native Chain ID for `BunkerNet` (Mainnet = `4689`, Testnet = `4690`) |
+| `BUNKERNET_EVM_CHAIN_ID` | `4691` (`0x1253`) | EVM chain ID (Mainnet = `4689`, Testnet = `4690`) |
+| `BUNKERNET_NATIVE_CHAIN_ID` | `3` | Native `BlockchainCtx.ChainID` (Mainnet = `1`, Testnet = `2`) |
 | `CIPHER_REGISTRY_ADDR` | `0x0000000000000000000000000000000000670001` | Protocol-designated `CipherRegistry` singleton address |
 | `BOUNTY_VAULT_ADDR` | `0x0000000000000000000000000000000000670002` | Protocol-designated `BountyVaultRegistry` singleton address |
-| `SANDBOX_PRECOMPILE_ADDR` | `0x000000000000000000000000000000000000000C` | Deterministic `RV64IM` cipher sandbox execution precompile (`0x0C`) |
+| `SANDBOX_PRECOMPILE_ADDR` | `0x000000000000000000000000000000000067000C` | Deterministic `RV64IM` cipher sandbox execution precompile (`0x67000C`) |
 | `MAX_MODULE_BYTES` | `131,072` (128 KiB) | Maximum `RV64IM` verifier blob size |
 | `MAX_SANDBOX_MEM_BYTES` | `4,194,304` (4 MiB) | Maximum zero-initialized linear memory per sandbox invocation |
-| `G_RV_BASE` | `2,500` gas | Base invocation overhead for `0x0C` sandbox call |
+| `G_RV_BASE` | `2,500` gas | Base invocation overhead for `0x67000C` sandbox call |
 | `G_RV_INST` | `1` gas / 4 instructions | Deterministic gas per 4 retired `RV64IM` instructions (rounded up) |
 | `MAX_VERIFY_GAS_MAINNET` | `5,000,000` gas | Hard per-invocation sandbox gas cap on Mainnet |
 | `MAX_VERIFY_GAS_BUNKERNET` | `25,000,000` gas | Hard per-invocation sandbox gas cap on `BunkerNet` |
 | `MIN_BOUNTY_STAKE` | `10,000 IOTX` (`10^22` Rau) | Minimum principal required to open a `BountyVault` on `BunkerNet` |
 | `MIN_LOCK_BLOCKS` | `1,036,800` (~30 days at 2.5s) | Minimum vault lock duration before creator expiry withdrawal |
-| `CLAIM_BOND` | `100 IOTX` (`10^20` Rau) | Anti-spam bond posted on `commitBreak`, refunded on valid reveal |
-| `MIN_COMMIT_BLOCKS` | `24` blocks (~60s) | Minimum block delay between `commitBreak` and `revealBreak` |
+| `CLAIM_BOND` | `100 IOTX` (`10^20` Rau) | Base anti-spam bond; `commitBreak` requires `CLAIM_BOND * (1 + k)^2`, refunded on valid reveal |
+| `MAX_ACTIVE_COMMITS_PER_VAULT` | `16` | Maximum concurrent unrevealed commits per vault |
+| `MIN_COMMIT_BLOCKS` | `24` blocks (~60s) | Minimum commit–reveal delay and scheme-registration-to-anchor delay |
 | `MAX_REVEAL_BLOCKS` | `1,440` blocks (~1 hour) | Maximum reveal window after `commitBreak` before bond forfeiture |
-| `CIRCUIT_BREAKER_QUORUM` | `16` of `24` (`>= 2/3`) | Active Roll-DPoS delegate quorum for emergency `QUARANTINED` transition |
+| `CIRCUIT_BREAKER_QUORUM` | `17` of `24` (`floor(2*24/3) + 1`, strictly `> 2/3`) | Active Roll-DPoS delegate quorum for emergency `QUARANTINED` transition |
 | `GRADUATION_MIN_BLOCKS` | `6,220,800` (~180 days) | Minimum unbroken `BunkerNet` survival before Mainnet `COMBINER_ONLY` eligibility |
+
+EVM contracts and Type `0x05` / SelfTest / Commit / Quarantine transcripts MUST
+bind `uint64_be(evmChainId)` (`4691`); native `iotex-core` `IIP-65` / `IIP-66`
+protocol envelopes MUST bind `uint32_be(nativeChainId)` (`3`) per their respective
+specifications, as detailed in §2.
 
 All consensus-critical timing rules in this IIP are expressed in **block
 heights** or **epoch numbers** (`1,440` blocks per epoch); implementations MUST
@@ -147,10 +163,14 @@ NOT depend on host wall-clock time (`time.Now()`).
 `BunkerNet` is a permanent, public, incentivized adversarial network running
 `iotex-core` with the following genesis and protocol configuration:
 
-1. **Domain Separation:** `ChainID = 4691`. All `IIP-64`, `IIP-65`, `IIP-66`,
-   and `IIP-67` signed transcripts include `chain_id`, preventing cross-network
-   replay between `BunkerNet`, IoTeX Testnet (`4690`), and IoTeX Mainnet
-   (`4689`).
+1. **Domain Separation:** `BUNKERNET_EVM_CHAIN_ID = 4691` (`0x1253`, versus
+   Mainnet `4689` / Testnet `4690`) and `BUNKERNET_NATIVE_CHAIN_ID = 3`
+   (`BlockchainCtx.ChainID = 3`, versus Mainnet `1` / Testnet `2`). EVM contracts
+   (`BountyVaultRegistry`, `CipherRegistry`), `Type 0x05`, and SelfTest / Commit /
+   Quarantine transcripts MUST bind `uint64_be(evmChainId)` (`4691`). Native
+   `iotex-core` protocol envelopes (`IIP-65` / `IIP-66`) MUST bind
+   `uint32_be(nativeChainId)` (`3`) per their respective specifications. These
+   distinct domains prevent cross-network replay; the two IDs are not interchangeable.
 2. **Active PQAI Feature Set from Genesis (`Height >= 1`):**
    * `IIP-66` Roll-DPoS consensus lifecycle (supporting live 24-delegate drills
      across Stage A guard binding, Stage B `ECDSA + XMSS` dual endorsements, and
@@ -161,7 +181,7 @@ NOT depend on host wall-clock time (`time.Now()`).
    * `go-libp2p` TLS 1.3 restricted to `X25519MLKEM768` hybrid post-quantum key
      exchange (legacy classical `Noise` fallback disabled) plus `IIP-66`
      `PEER_CERT` delegate authentication.
-   * `IIP-67` `0x0C` sandbox precompile, `CipherRegistry` (with permissionless
+   * `IIP-67` `0x67000C` sandbox precompile, `CipherRegistry` (with permissionless
      `0x8000..0xFFFF` registration enabled), and `BountyVaultRegistry`.
 
 ### 3. Deterministic `RV64IM` Cipher Sandbox and `CipherRegistry`
@@ -178,13 +198,13 @@ compatibility with the `uint8` identifiers allocated in `IIP-64` §4.1:
 | `0x0100 .. 0x7FFF` | On-Chain Governance | Forkless governed `RV64IM` cipher modules (enactable on Mainnet and `BunkerNet` without a hard fork; optionally promoted to native Go fast-paths in later client releases) |
 | `0x8000 .. 0xFFFF` | Permissionless (`BunkerNet` only) | Sequential permissionless registration in `BunkerNet` `CipherRegistry`; MUST reject registration on Mainnet |
 
-#### 3.2 Deterministic `RV64IM` Verifier Sandbox (`0x0C`)
+#### 3.2 Deterministic `RV64IM` Verifier Sandbox (`0x67000C`)
 
 To allow arbitrary candidate signature and hash schemes to run deterministically
 across `amd64` and `arm64` validators without CGO or floating-point divergence,
 pluggable modules execute inside a minimal, non-Turing-unbounded **`RV64IM`
 (64-bit RISC-V base integer + integer multiplication/division)** sandbox at
-precompile `0x000000000000000000000000000000000000000C`:
+precompile `0x000000000000000000000000000000000067000C`:
 
 1. **Permitted ISA:** Unprivileged `RV64I` + `M` standard extension only.
    Floating-point (`F`, `D`, `Q`), vector (`V`), atomic (`A`), and privileged
@@ -297,7 +317,7 @@ interface ICipherRegistry {
         string calldata metadataURI
     ) external;
 
-    /// @notice Emergency circuit-breaker quarantine authorized by >= 16/24 active Roll-DPoS delegates.
+    /// @notice Emergency circuit-breaker quarantine authorized by >= 17/24 active Roll-DPoS delegates.
     function quarantineScheme(
         uint16 schemeId,
         uint64 deadlineBlock,
@@ -325,14 +345,14 @@ interface ICipherRegistry {
      ```text
      targetDigest(claimant) = SHA256(
          "IoTeX-BunkerNet-EUFCMA-v1" ||
-         uint64_be(chainId)          ||
+         uint64_be(evmChainId)       ||
          uint64_be(vaultId)          ||
          bytes20(claimant)
      )
      ```
    * A proof `proofPayload = sigStar` wins if and only if
      `verify(schemeId, challengePubKey, targetDigest(claimant), sigStar) == 1`.
-     Because `targetDigest` commits to `(chainId, vaultId, claimant)`, no
+     Because `targetDigest` commits to `(evmChainId, vaultId, claimant)`, no
      pre-existing oracle signature can match unless the challenger signed for
      that exact `(vaultId, claimant)` tuple, and no third party can substitute a
      different `claimant` address.
@@ -360,24 +380,53 @@ mandatory anti-honeypot checks inside `createSignatureVault` and
    MUST be non-empty on-chain (or `schemeId` MUST be a native `0x0001..0x00FF`
    scheme) so any researcher or AI agent can decompile and audit the exact
    executable verifier before spending compute.
-2. **Dual Positive Verification (`MODE_SIG_EUF_CMA`):** The creator MUST pass
-   two distinct 32-byte test digests `testDigestA != testDigestB` (neither
-   having the `"IoTeX-BunkerNet-EUFCMA-v1"` prefix structure) and corresponding
-   signatures `testSigA`, `testSigB` such that BOTH evaluate to `verify == 1`
-   within `maxVerifyGas`.
+2. **Post-Registration Anchor & Dual Positive Verification (`MODE_SIG_EUF_CMA`):**
+   The creator MUST supply `uint64 anchorBlock` and signatures `testSigA`,
+   `testSigB`; caller-chosen test digests are not accepted. The contract MUST
+   require `scheme.registeredBlock < anchorBlock` AND
+   `anchorBlock >= scheme.registeredBlock + MIN_COMMIT_BLOCKS` (`24` blocks,
+   exceeding Roll-DPoS finality), so module bytecode is irreversibly finalized
+   on-chain before the anchor exists. Native `0x0001..0x00FF` schemes have
+   `registeredBlock == 0`, so any recent anchor at height `>= 24` qualifies.
+   It MUST also require `anchorBlock < block.number`,
+   `block.number - anchorBlock <= 256`, and `blockhash(anchorBlock) != bytes32(0)`.
+   The contract MUST derive the distinct 32-byte digests on-chain:
+   ```text
+   testDigestA = sha256(abi.encodePacked("IoTeX-IIP67-SelfTest-A", blockhash(anchorBlock), uint64(block.chainid), keccak256(challengePubKey)))
+   testDigestB = sha256(abi.encodePacked("IoTeX-IIP67-SelfTest-B", blockhash(anchorBlock), uint64(block.chainid), keccak256(challengePubKey)))
+   ```
+   The contract MUST require `testDigestA != testDigestB`. BOTH corresponding
+   signatures MUST evaluate to `verify == 1` within
+   `maxVerifyGas`. `uint64(block.chainid)` encodes the EVM chain ID in eight
+   big-endian bytes.
 3. **Deterministic Negative Mutation (`MODE_SIG_EUF_CMA`):** The contract
-   constructs two mutated test cases in memory—(a) flipping the lowest bit of
-   `testDigestA[0] ^= 0x01` against `testSigA`, and (b) flipping the lowest bit
-   of `testSigA[0] ^= 0x01` against `testDigestA`—and verifies that BOTH
-   evaluate to `verify == 0` (rejecting constant-`1` or message-ignoring
-   verifiers).
-4. **Determinism & Non-Triviality (`HASH` modes):** For `HASH_COLLISION` and
-   `HASH_SECOND_PREIMAGE`, the contract evaluates `hA = hash(schemeId,
-   seedInput)` twice to confirm deterministic output and verifies `hash(schemeId,
-   seedInput ^ 0x01) != hA` (rejecting constant-hash honeypots before locking
-   funds, since a constant hash would also be trivially claimable).
+   constructs two independent copies of the original test pair in memory:
+   (a) mutate the lowest bit with `testDigestA[0] ^= 0x01`, keeping `testSigA`
+   unchanged; (b) mutate the lowest bit with `testSigA[0] ^= 0x01`, keeping
+   `testDigestA` unchanged. BOTH MUST evaluate to `verify == 0`, rejecting
+   constant-`1` or message-ignoring verifiers.
+4. **Post-Registration Anchor, Determinism & Non-Triviality (`HASH` modes):**
+   `createHashVault` MUST also accept `uint64 anchorBlock` and enforce
+   `scheme.registeredBlock < anchorBlock`,
+   `scheme.registeredBlock + MIN_COMMIT_BLOCKS <= anchorBlock < block.number`,
+   `block.number - anchorBlock <= 256`, and `blockhash(anchorBlock) != bytes32(0)`;
+   native schemes use `registeredBlock == 0` as above. For `HASH_COLLISION`,
+   the contract MUST derive `effectiveSeed = abi.encodePacked(blockhash(anchorBlock), seedInput)`
+   and use it for both checks. For `HASH_SECOND_PREIMAGE`, it MUST retain
+   `seedInput` for both checks and the stored `targetHash`. The chosen input is
+   hashed twice to confirm deterministic output; a separate copy with bit 0 of
+   its first byte flipped (`effectiveSeed[0] ^= 0x01` or `seedInput[0] ^= 0x01`)
+   MUST produce a different hash, rejecting constant-hash modules.
 
-If any check fails, vault creation MUST revert.
+If any check fails, vault creation MUST revert. The `rv64imCode` is committed
+on-chain strictly before `anchorBlock` exists, and signature verifiers receive
+only 32-byte SHA-256 digests, not their transcript preimages. Thus `testDigestA`
+and `testDigestB` are unpredictable 256-bit hashes computationally
+indistinguishable from `targetDigest(claimant)`, defeating hardcoded
+`(digest, sig)` lookup-table honeypots. Pinning a caller-selected prior
+`anchorBlock` within the 256-block window keeps those digests stable when an
+honest transaction is delayed by a few blocks in the mempool, provided it remains
+within that window. These gates do not replace auditing arbitrary verifier code.
 
 #### 4.3 Double-Bound Anti-MEV Commit–Reveal Claim Protocol
 
@@ -387,11 +436,23 @@ a raw witness in cleartext would allow MEV searchers to extract `proofPayload`
 and front-run the discoverer. Every claim MUST follow a two-phase commit–reveal:
 
 1. **Phase 1 — `commitBreak(vaultId, commitHash)`:**
-   * Caller sends `msg.value == CLAIM_BOND` (`100 IOTX`) and records:
+   * MUST require `vault.status == VaultStatus.ACTIVE` and
+     `block.number < vault.lockUntilBlock`; new commits at or after expiry
+     MUST revert, preventing endless post-expiry griefing.
+   * Let `k = activeUnrevealedCommits[vaultId]`. MUST require
+     `k < MAX_ACTIVE_COMMITS_PER_VAULT` (`16`) and
+     `requiredBond = CLAIM_BOND * (1 + k) * (1 + k)`, with
+     `msg.value == requiredBond`.
+     Each address MAY hold at most one active unrevealed commit per vault.
+     The exact posted amount MUST be stored as `commit.bondPaid`, and the
+     active counter MUST increment on acceptance. At `k = 15`, the maximum
+     bond is `100 * 256 = 25,600 IOTX`; all 16 concurrent bonds total
+     `149,600 IOTX`, with no arithmetic overflow in the specified integer widths.
+   * The commitment is:
      ```text
      commitHash = keccak256(
          "IoTeX-BunkerNet-Commit-v1" ||
-         uint64_be(chainId)          ||
+         uint64_be(evmChainId)       ||
          uint64_be(vaultId)          ||
          bytes20(msg.sender)         ||
          bytes32(salt)               ||
@@ -401,7 +462,8 @@ and front-run the discoverer. Every claim MUST follow a two-phase commit–revea
    * Each `(vaultId, msg.sender, commitHash)` records `(commitBlock =
      block.number, commitIndex = monotonicVaultSeq++)`.
 2. **Phase 2 — `revealBreak(vaultId, commitId, salt, proofPayload)`:**
-   * Executable only when `block.number >= commitBlock + MIN_COMMIT_BLOCKS`
+   * MUST require `vault.status == VaultStatus.ACTIVE`. Executable only when
+     `block.number >= commitBlock + MIN_COMMIT_BLOCKS`
      (`24` blocks, exceeding Roll-DPoS finality) and `block.number <=
      commitBlock + MAX_REVEAL_BLOCKS` (`1,440` blocks).
    * Priority ordering: if an earlier committed entry (`commitIndex_prev <
@@ -417,16 +479,25 @@ and front-run the discoverer. Every claim MUST follow a two-phase commit–revea
      2. If the vault's `schemeId` is in the `BunkerNet` arena namespace
         (`0x8000..0xFFFF`), `CipherRegistry` automatically marks its telemetry
         broken (`VaultBroken` event).
-     3. Caller receives `100%` of `vault.bountyBalance + CLAIM_BOND` in the same
-        transaction via pull-safe/reentrancy-guarded native transfer.
-3. **Bond Slashing on Unrevealed Spam:** Prevents a vault creator or griefer
-   from DoS-blocking legitimate reveals with fake commits: any commit not
-   validly revealed within `MAX_REVEAL_BLOCKS` can be swept via
-   `slashExpiredCommit(vaultId, commitId)`, adding `90%` of `CLAIM_BOND` to
-   `vault.bountyBalance` and paying `10%` to the sweeper. Furthermore, each
-   address MAY hold at most one active unrevealed commit per `vaultId`, and
-   `CLAIM_BOND` scales quadratically (`CLAIM_BOND * 2^k`) when `k` concurrent
-   unrevealed commits already exist on `vaultId`.
+     3. Mark the commit revealed and decrement `activeUnrevealedCommits[vaultId]`.
+        Caller receives `100%` of `vault.bountyBalance + commit.bondPaid`
+        (the exact bond posted for that commit) in the same transaction via
+        pull-safe/reentrancy-guarded native transfer. A pending pre-expiry
+        commit MAY reveal after `lockUntilBlock` within its reveal window.
+3. **Bond Slashing on Unrevealed Spam:** Any unresolved commit with
+   `block.number > commit.commitBlock + MAX_REVEAL_BLOCKS` can be swept once
+   via `slashExpiredCommit(vaultId, commitId)`. It MUST slash `90%` of
+   `commit.bondPaid` into `vault.bountyBalance`, pay `10%` to the sweeper, mark
+   the commit resolved, and decrement `activeUnrevealedCommits[vaultId]`.
+   Expiry alone does not decrement the counter; expired entries MUST be swept.
+4. **Expiry Withdrawal:** `withdrawExpiredVault` MUST require the caller to be
+   the creator, `block.number >= vault.lockUntilBlock`,
+   `vault.status == VaultStatus.ACTIVE`, AND
+   `activeUnrevealedCommits[vaultId] == 0`, then atomically mark the vault
+   `WITHDRAWN` and return its bounty balance. Pending pre-expiry commits MUST
+   first reveal or expire and be swept via `slashExpiredCommit`. This prevents
+   a malicious creator from stuffing a commit just before expiry to block a
+   real breaker and then withdrawing the bounty at `lockUntilBlock`.
 
 #### 4.4 `BountyVaultRegistry` Interface
 
@@ -458,6 +529,7 @@ interface IBountyVaultRegistry {
         uint128       bountyBalance;
         uint64        createdBlock;
         uint64        lockUntilBlock;
+        uint32        activeUnrevealedCommits; // Per-vault counter, denoted activeUnrevealedCommits[vaultId]
         bytes         challengePubKey;   // SIG_EUF_CMA
         bytes32       oracleCorpusRoot;  // SIG_EUF_CMA optional transcript Merkle root
         bytes32       targetHash;        // HASH_SECOND_PREIMAGE
@@ -479,30 +551,42 @@ interface IBountyVaultRegistry {
     event VaultBroken(uint64 indexed vaultId, uint16 indexed schemeId, address indexed winner, uint128 payout);
     event VaultWithdrawn(uint64 indexed vaultId, address indexed creator, uint128 amount);
 
+    /// @notice Enforce registeredBlock < anchorBlock and registeredBlock + 24 <= anchorBlock.
+    /// @dev Require anchorBlock < block.number, age <= 256, and nonzero blockhash.
+    /// Derive both SHA-256 SelfTest digests on-chain per §4.2; require positive/negative checks.
     function createSignatureVault(
         uint16  schemeId,
         uint64  lockUntilBlock,
         bytes   calldata challengePubKey,
         bytes32 oracleCorpusRoot,
         string  calldata corpusURI,
-        bytes32 testDigestA,
+        uint64  anchorBlock,
         bytes   calldata testSigA,
-        bytes32 testDigestB,
         bytes   calldata testSigB
     ) external payable returns (uint64 vaultId);
 
+    /// @notice Enforce the same prior-block registration and 256-block anchor rules as §4.2.
+    /// @dev HASH_COLLISION checks use blockhash(anchorBlock) || seedInput;
+    /// HASH_SECOND_PREIMAGE checks and targetHash retain seedInput.
     function createHashVault(
         uint16        schemeId,
         ChallengeMode mode,
         uint64        lockUntilBlock,
+        uint64        anchorBlock,
         bytes         calldata seedInput,
         string        calldata corpusURI
     ) external payable returns (uint64 vaultId);
 
     function topUpBounty(uint64 vaultId) external payable;
 
+    /// @notice Require ACTIVE, block.number < lockUntilBlock, and k = activeUnrevealedCommits < 16.
+    /// @dev One active commit per address/vault; require CLAIM_BOND * (1 + k)^2,
+    /// store the exact commit.bondPaid, and increment the active counter.
     function commitBreak(uint64 vaultId, bytes32 commitHash) external payable returns (uint64 commitId);
 
+    /// @notice Require ACTIVE, a valid proof, FIFO priority, and the §4.3 reveal window.
+    /// @dev May reveal after vault expiry; mark BROKEN, resolve commit, decrement counter,
+    /// and pay vault.bountyBalance + commit.bondPaid (the exact posted bond).
     function revealBreak(
         uint64  vaultId,
         uint64  commitId,
@@ -510,8 +594,14 @@ interface IBountyVaultRegistry {
         bytes   calldata proofPayload
     ) external;
 
+    /// @notice Sweep an unresolved commit only after commitBlock + MAX_REVEAL_BLOCKS.
+    /// @dev Resolve once; add 90% of commit.bondPaid to bountyBalance, pay 10% to sweeper,
+    /// and decrement activeUnrevealedCommits. Expiry alone does not clear the counter.
     function slashExpiredCommit(uint64 vaultId, uint64 commitId) external;
 
+    /// @notice Creator only; require ACTIVE, block.number >= lockUntilBlock,
+    /// and activeUnrevealedCommits == 0. Pending commits must reveal or expire and be swept.
+    /// @dev Mark WITHDRAWN before transferring the bounty balance.
     function withdrawExpiredVault(uint64 vaultId) external;
 
     function survivedBountyBlocks(uint64 vaultId) external view returns (uint256);
@@ -533,11 +623,11 @@ interface IBountyVaultRegistry {
             |                                                        |
             |                                   Mainnet soak + Gov   |
             |                                                        v
-            |    >= 16/24 Delegate Circuit Breaker          +------------------+
+            |    >= 17/24 Delegate Circuit Breaker          +------------------+
             +---------------------------------------------> |  TIER_2_ACTIVE   |
             |                                               | / TIER_2_ANCHOR  |
             v                                               +--------+---------+
-    +-------------------+   >= 16/24 Delegate Circuit Breaker        |
+    +-------------------+   >= 17/24 Delegate Circuit Breaker        |
     | TIER_3_QUARANTINED| <------------------------------------------+
     +-------------------+
 ```
@@ -555,6 +645,13 @@ at the executing block height:
 | **`IIP-65` Staking Bunker & Vault Guard** | Rejected | **Allowed** *(dual-guard mode)* | Rejected *(unless hash-based)* | **Allowed** | Guard suspended; **90-day delayed owner recovery remains active** |
 | **`IIP-66` Validator Root / Consensus** | Rejected | **Allowed** *(dual endorsement)* | Rejected | **Allowed** | **Rejected**; validator rotates to backup `ANCHOR` subkey |
 
+The conservative SLH-DSA anchor floor MUST be `SLH-DSA-SHA2-192s` (NIST
+Category 3), matching `IIP-64`, `IIP-65`, and `IIP-66`. Upon quarantine,
+`rotateHybridBundle` MUST be strictly one-way: ONLY a surviving unquarantined
+`TIER_2_ANCHOR` leg may unilaterally rotate out a `TIER_3_QUARANTINED` companion
+onto a new valid key/anchor. A non-anchor (`TIER_1_COMBINER` or `TIER_2_ACTIVE`)
+leg MUST NEVER unilaterally remove or replace a `TIER_2_ANCHOR` leg.
+
 #### 5.3 Rapid Self-Healing via `quarantineScheme`
 
 If AI cryptanalysis or a `BunkerNet` `VaultBroken` event reveals a critical
@@ -564,7 +661,7 @@ weakness in an active scheme `S`:
    ```text
    quarantineDigest = SHA256(
        "IoTeX-IIP67-Quarantine-v1" ||
-       uint64_be(chainId)          ||
+       uint64_be(evmChainId)       ||
        uint16_be(schemeId)         ||
        uint64_be(deadlineBlock)    ||
        bytes32(reasonHash)
@@ -573,24 +670,33 @@ weakness in an active scheme `S`:
    using their active `IIP-66` consensus/root keys (or classical operator keys
    prior to `IIP-66` Stage C).
 2. Any relayer submits `quarantineScheme(schemeId, deadlineBlock, reasonHash,
-   delegateSignatures)` once `>= 16` distinct active delegates in the current
-   epoch have signed and `block.number <= deadlineBlock`.
+   delegateSignatures)` once `>= 17` distinct active delegates in the current
+   epoch have signed and `block.number <= deadlineBlock`. This strict BFT
+   supermajority is `floor(2*24/3) + 1 = 17`, matching `iotex-core` Roll-DPoS
+   and `IIP-66`.
 3. `CipherRegistry` transitions `schemeId` to `TIER_3_QUARANTINED` immediately
    without waiting for a client release or hard fork:
-   * **Safety Preservation:** At least one `TIER_2_ANCHOR` scheme (`SLH-DSA-SHA2`
-     or `SLH-DSA-SHAKE`) MUST remain unquarantined unless superseded by another
-     active `TIER_2_ANCHOR` scheme, preventing accidental total-lockout of
+   * **Safety Preservation:** At least one `TIER_2_ANCHOR` scheme (with the
+     `SLH-DSA-SHA2-192s` NIST Category 3 floor) MUST remain unquarantined unless
+     superseded by another active `TIER_2_ANCHOR` scheme, preventing accidental total-lockout of
      consensus.
    * **Self-Healing Rotation:** Any `IIP-64` hybrid account (`SLH-DSA AND
      NewCipher`) can immediately call `rotateHybridBundle` authenticated by its
-     intact `TIER_2_ANCHOR` key alone when its secondary/primary `TIER_1` leg is
-     `TIER_3_QUARANTINED`—achieving zero-downtime, zero-address-change
-     self-healing.
+     surviving unquarantined `TIER_2_ANCHOR` key alone to replace a
+     `TIER_3_QUARANTINED` companion with a new valid key/anchor. This permission
+     MUST be strictly one-way: a `TIER_1_COMBINER` or `TIER_2_ACTIVE` leg MUST
+     NEVER unilaterally remove or replace a `TIER_2_ANCHOR`, even when that
+     anchor is quarantined.
 
 ---
 
 ## Rationale
 
+* **Why sandbox address `0x67000C`?** Ethereum Pectra `EIP-2537` BLS12-381
+  precompiles occupy `0x0b..0x11` (integrated in IoTeX `IIP-60`). Placing
+  `SANDBOX_PRECOMPILE_ADDR` at `0x67000C` avoids that address collision and
+  aligns with the `0x67xxxx` namespace of `CipherRegistry` (`0x670001`) and
+  `BountyVaultRegistry` (`0x670002`).
 * **Why `RV64IM` over EVM or general WebAssembly for pluggable ciphers?**
   Cryptographic primitives (`Keccak`, `SHA-3`, lattice NTTs, MQ/code-based
   bit-slicing) are 64-bit integer and bitwise-heavy workloads. Executing them in
@@ -608,13 +714,31 @@ weakness in an active scheme `S`:
   Requiring public on-chain `RV64IM` bytecode plus dual positive vectors and
   automated negative bit-flip checks eliminates trivial constant-`0` and
   constant-`1` scams at protocol level while letting AI agents audit the exact
-  binary before investing compute.
-* **Why quadratic commit-bond scaling under FIFO reveal priority?**
-  Strict FIFO priority among unexpired commits prevents latecomers from racing a
-  breaker during `MIN_COMMIT_BLOCKS`, while quadratic bond scaling (`100 * 2^k
-  IOTX`) makes it prohibitively expensive for a vault creator to continuously
-  stuff fake commits ahead of a real breaker (`k = 10` costs `102,400 IOTX` per
-  hour forfeited directly into the breaker's eventual payout!).
+  binary before investing compute. The post-registration anchor is at least
+  24 blocks after registration, so `rv64imCode` is irreversibly finalized before
+  the anchor blockhash exists. The resulting 256-bit SHA-256 self-test digests
+  are unpredictable and computationally indistinguishable from
+  `targetDigest(claimant)` to a verifier receiving only 32-byte digests,
+  defeating hardcoded `(digest, sig)` lookup-table honeypots. Anchored
+  `effectiveSeed` similarly prevents preselected collision-mode test inputs.
+  Pinning `anchorBlock` within the 256-block blockhash window permits a few
+  blocks of mempool delay without changing the tests; stale anchors revert.
+* **Why bounded quadratic commit bonds and expiry gating?** Strict FIFO
+  priority among unexpired commits prevents latecomers from racing a breaker
+  during `MIN_COMMIT_BLOCKS`. `CLAIM_BOND * (1 + k)^2`, with `k < 16`, bounds
+  arithmetic and exposure: the maximum individual bond is `25,600 IOTX` and
+  16 concurrent bonds total `149,600 IOTX`; the 17th commit MUST revert.
+  Refunds and 90%/10% slashing use the exact `commit.bondPaid`. Requiring commits
+  strictly before `lockUntilBlock` prevents endless post-expiry griefing, while
+  blocking withdrawal until `activeUnrevealedCommits == 0` closes the race in
+  which a creator blocks an honest reveal with a last-minute commit and
+  withdraws at expiry. Pending entries must reveal or expire and be swept.
+* **Why 17 delegates and one-way anchor rotation?** A strict BFT supermajority
+  requires `floor(2*24/3) + 1 = 17`, consistent with Roll-DPoS and `IIP-66`.
+  The `SLH-DSA-SHA2-192s` Category 3 floor matches `IIP-64` / `IIP-65` / `IIP-66`.
+  Only a surviving unquarantined `TIER_2_ANCHOR` can unilaterally replace a
+  quarantined companion; allowing a non-anchor to remove the anchor would
+  bypass the conservative authorization guarantee.
 
 ---
 
@@ -624,11 +748,22 @@ weakness in an active scheme `S`:
   `uint16(algorithmId)` (`0x0001..0x00FF`). Existing `Type 0x05` transactions,
   `0x0B` precompile calls, `IIP-65` guard records, and `IIP-66` candidate guards
   continue functioning identically.
-* On IoTeX Mainnet, activation of precompile `0x0C`, `CipherRegistry`, and
+* On IoTeX Mainnet, activation of precompile `0x67000C`, `CipherRegistry`, and
   `BountyVaultRegistry` MUST be gated behind a dedicated hardfork height in
   `blockchain/genesis/genesis.go` (`BunkerEvolutionHeight`), preserving complete
   historical replay determinism prior to the fork.
-* On `BunkerNet` (`ChainID = 4691`), all features activate from genesis block 1.
+* On `BunkerNet`, all features activate from genesis block 1, with
+  `BUNKERNET_EVM_CHAIN_ID = 4691` (`0x1253`, Mainnet `4689` / Testnet `4690`)
+  and `BUNKERNET_NATIVE_CHAIN_ID = 3` (`BlockchainCtx.ChainID`, Mainnet `1` /
+  Testnet `2`). EVM contracts (`BountyVaultRegistry`, `CipherRegistry`),
+  `Type 0x05`, and SelfTest / Commit / Quarantine transcripts bind
+  `uint64_be(evmChainId)` (`4691`); native `iotex-core` `IIP-65` / `IIP-66`
+  envelopes bind `uint32_be(nativeChainId)` (`3`) per their respective specs.
+* Draft 2 vault-creation interfaces replace caller-chosen signature test digests
+  with `uint64 anchorBlock` and add that parameter to `createHashVault`.
+  Integrations MUST use the anchored self-tests, bounded quadratic commit bonds,
+  pending-commit withdrawal gate, strict `17/24` quorum, and one-way anchor
+  rotation rules specified above.
 
 ---
 
@@ -638,7 +773,7 @@ Implementations MUST pass the following normative conformance vectors before
 activation:
 
 1. **`RV64IM` Determinism & Trap Handling:**
-   * Reference `SLH-DSA-SHA2-128s` and `ML-DSA-65` compiled to `RV64IM` produce
+   * Reference `SLH-DSA-SHA2-192s` and `ML-DSA-65` compiled to `RV64IM` produce
      identical `1`/`0` outputs and identical retired-instruction gas counts on
      `linux/amd64` and `linux/arm64` hosts, matching native `0x0B` outputs on
      NIST ACVP vectors.
@@ -652,9 +787,21 @@ activation:
    * A module whose `verify` unconditionally returns `1` reverts on
      `createSignatureVault` (fails mutated digest/signature negative check).
    * A `HASH_COLLISION` module returning a constant 32-byte digest reverts on
-     `createHashVault` (fails `seedInput ^ 0x01` non-triviality check).
+     `createHashVault` (fails the bit-0 mutation check on `effectiveSeed`).
+   * Both creation methods reject `anchorBlock < registeredBlock + 24`,
+     `anchorBlock >= block.number`, anchors older than 256 blocks, and zero
+     blockhashes. An anchor at `registeredBlock + 24` is eligible once it is a
+     prior block; ages 1 and 256 are accepted with otherwise valid inputs.
+     Native schemes use `registeredBlock == 0` and require anchor height >= 24.
+   * A signature verifier accepting only hardcoded `(digest, sig)` test vectors
+     fixed before registration is rejected by the anchored positive tests.
+     Caller-supplied digest parameters are absent from the interface.
+   * Signature tests derive the exact §4.2 digests from the pinned anchor;
+     a few blocks of transaction delay within the window leaves them unchanged.
+     Collision-mode tests hash `blockhash(anchorBlock) || seedInput` and its
+     bit-0 mutation; second-preimage tests and `targetHash` retain `seedInput`.
 3. **Commit–Reveal Anti-MEV & Griefing Resistance:**
-   * Canonical `targetDigest` vector: for `chainId = 4691`, `vaultId = 1`, and
+   * Canonical `targetDigest` vector: for `evmChainId = 4691`, `vaultId = 1`, and
      `claimant = 0x0000000000000000000000000000000000000001`, the 61-byte
      preimage hashes under `SHA-256` to
      `0x5e633711f5044793fa02dbf38555f1b72bf46a022d1cda0f9ac98f66b4dd778c`.
@@ -665,18 +812,38 @@ activation:
    * Attacker `B` computes an independent break at `H + 1` and attempts
      `revealBreak` at `H + 25` before `A`: `B`'s reveal reverts while `A`'s
      reveal window `[H + 24, H + 1440]` remains active; `A` reveals at `H + 30`
-     and receives `100%` of `bountyBalance + CLAIM_BOND`.
+     and receives `100%` of `vault.bountyBalance + commit.bondPaid`, refunding
+     the exact posted bond and decrementing `activeUnrevealedCommits[vaultId]`.
    * Unrevealed spam commit at `H` is swept at `H + 1441` via
      `slashExpiredCommit`, crediting `90 IOTX` to `vault.bountyBalance` and `10
-     IOTX` to the sweeper.
+     IOTX` to the sweeper for a `100 IOTX` bond, and decrementing the counter.
+     A `400 IOTX` bond instead credits `360 IOTX` and pays `40 IOTX`; repeat
+     sweeping MUST revert, and sweeping at `H + 1440` MUST revert.
+   * For `k = 0..15`, require exactly `CLAIM_BOND * (1 + k)^2`; reject wrong
+     bond amounts and a second active commit by the same address. Bonds start
+     at `100`, `400`, `900 IOTX` and end at `25,600 IOTX`; the 16 bonds total
+     `149,600 IOTX`. A 17th concurrent commit MUST revert, regardless of payment.
+   * `commitBreak` at `block.number >= lockUntilBlock` or with non-`ACTIVE`
+     status MUST revert. A pre-expiry commit can reveal after vault expiry
+     within its reveal window.
+   * `withdrawExpiredVault` MUST revert before expiry, for a non-creator,
+     for non-`ACTIVE` status, or while `activeUnrevealedCommits[vaultId] > 0`.
+     A creator's last-minute spam commit cannot enable withdrawal at expiry
+     ahead of a real breaker. Expired but unswept commits still block withdrawal;
+     after all pending commits expire and are swept, the creator can withdraw
+     an `ACTIVE` vault at or after `lockUntilBlock`.
 4. **Emergency `TIER_3_QUARANTINED` Self-Healing:**
-   * Submitting `quarantineScheme` with `15` delegate signatures reverts; with
-     `16` valid active-epoch delegate signatures, `schemeId` transitions to
+   * Submitting `quarantineScheme` with `16` delegate signatures reverts; with
+     `17` distinct valid active-epoch delegate signatures, `schemeId` transitions to
      `TIER_3_QUARANTINED` in the same block.
    * Subsequent standalone `Type 0x05` transactions under `schemeId` are
-     rejected, whereas a 2-of-2 hybrid `IIP-64` account (`SLH-DSA-SHA2-128s` +
+     rejected, whereas a 2-of-2 hybrid `IIP-64` account (`SLH-DSA-SHA2-192s` +
      `schemeId`) successfully executes `rotateHybridBundle` signed solely by its
-     surviving `SLH-DSA-SHA2-128s` anchor key.
+     surviving unquarantined `SLH-DSA-SHA2-192s` anchor key (Category 3 floor).
+   * Unilateral `rotateHybridBundle` signed only by a `TIER_1_COMBINER` or
+     `TIER_2_ACTIVE` leg MUST revert when it attempts to remove or replace a
+     `TIER_2_ANCHOR`, including a quarantined anchor. A quarantined anchor
+     MUST NOT authorize unilateral rotation of its companion.
 
 ---
 
@@ -695,12 +862,31 @@ activation:
   verifiable generation of `challengePubKey` or hash/XOF nothing-up-my-sleeve
   seeds where applicable) as a necessary—never sole—condition, paired with open
   source review before `TIER_1_COMBINER` enactment.
-* **Circuit-Breaker Governance Capture:** A malicious `16/24` delegate coalition
+* **Anchored Self-Tests and Expiry Safety:** Post-registration blockhash anchors
+  prevent hardcoded test-vector lookup tables; public code review remains
+  necessary for other malicious verifier behavior. The 16-commit cap and
+  bounded quadratic bonds limit concurrent exposure. New commits MUST stop at
+  expiry, and withdrawal MUST wait for all pending commits to reveal or expire
+  and be swept; refunds and slashing MUST use `commit.bondPaid` exactly.
+* **Anchor Authorization:** `SLH-DSA-SHA2-192s` supplies the NIST Category 3
+  floor. Only an unquarantined `TIER_2_ANCHOR` may unilaterally replace a
+  quarantined companion. Non-anchor legs MUST NEVER unilaterally remove or
+  replace an anchor, preventing quarantine from becoming an authorization bypass.
+* **Circuit-Breaker Governance Capture:** A malicious `17/24` delegate coalition
   could quarantine a `TIER_1` or `TIER_2_ACTIVE` scheme to inconvenience users,
   but §5.3 forbids quarantining the last remaining `TIER_2_ANCHOR` scheme and
   preserves `IIP-65` 90-day owner exits and `IIP-64` seed-proof recovery,
   ensuring funds can never be stolen or permanently frozen by a quarantine
   event.
+
+## Changelog
+
+* **Draft 2 (2026-12-04):** Move the sandbox to `0x67000C` to avoid EIP-2537;
+  distinguish EVM chain ID `4691` from native chain ID `3`; anchor creation
+  self-tests to a finalized post-registration blockhash; bound quadratic bonds
+  to 16 concurrent commits and close expiry-withdrawal races; require a strict
+  `17/24` quarantine quorum, the `SLH-DSA-SHA2-192s` Category 3 floor, and
+  strictly one-way anchor rotation. Update interfaces and conformance cases.
 
 ## Copyright
 
