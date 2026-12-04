@@ -12,640 +12,1100 @@ Requires: 52, 59, 61, 65
 
 ## Simple Summary
 
-IIP-65 puts staked IOTX into a hash-based bunker, but the 24 Roll-DPoS delegates
-who propose, endorse, and finalize IoTeX blocks still sign consensus messages
-with elliptic-curve keys (`secp256k1` and `BLS12-381`), and still manage their
-candidate operator and reward settings with `secp256k1` transactions. If an
-adversary breaks elliptic-curve cryptography with a quantum computer or an
-AI-assisted mathematical advance, it can forge a 17-of-24 supermajority of block
-endorsements, reorganize finalized history, or hijack an elected candidate's
-`operatorAddress`.
+This IIP protects candidate administration and Roll-DPoS signatures with
+hash-based keys. A cold SLH-DSA root authorizes candidate changes. A separate,
+proof-of-possession-verified SLH-DSA consensus sub-root certifies short-lived
+XMSS signing trees and signs epoch checkpoints and peer certificates. XMSS
+signatures carry the frequent consensus messages; stateless checkpoints permit
+historical witness pruning.
 
-This IIP upgrades Roll-DPoS consensus, the candidate control plane, and the
-validator P2P identity layer to **100% hash-based post-quantum cryptography**
-(`SHA-256` / `SHA-512` under NIST FIPS 205 and NIST SP 800-208), with **zero
-lattice or elliptic-curve assumptions in consensus** and less than **40 KB per
-block** in steady-state signature overhead.
-
-### Pure-hash consensus in three layers
-
-1. **Cold root (`SLH-DSA-SHA2-192s`, stateless, 48 B key).** Each candidate binds
-   a stateless hash-based guard key on-chain (`BindCandidateGuard`), locking its
-   `operatorAddress`, `rewardAddress`, self-stake bucket, and reward routing
-   against ECDSA compromise, and serving as the root authority for consensus.
-2. **Hot BFT signer (`XMSS-SHA2_16_192`, volatile-only, 1,636 B signature).**
-   Rather than putting 24×16 KB stateless signatures into every block, each
-   active delegate generates a fresh, short-lived `XMSS` Merkle subtree
-   (`65,536` one-time leaves, `< 25 ms` to generate on modern SHA2 hardware) in
-   locked volatile RAM, certifies its 52-byte public key once with its
-   `SLH-DSA` root (`SubtreeCert`), and signs `PROPOSAL`, `LOCK`, and `COMMIT`
-   votes at **1,636 bytes per signature** (`27.8 KB` for 17 signers; `39.3 KB`
-   for all 24). If a node restarts, it discards the volatile tree and activates
-   a fresh subtree with a higher sequence number—never recovering leaf state
-   from disk.
-3. **Stateless epoch finality (`SLH-DSA-SHA2-192s`, once per epoch).** On the
-   final block of every epoch (`1,440` blocks post-Wake), delegates co-sign an
-   `EpochFinalityCheckpoint` directly with stateless `SLH-DSA-SHA2-192s`
-   (`~3.4 GB/year`), anchoring finalized history to stateless FIPS 205 security
-   and allowing nodes to prune old per-block `XMSS` witnesses.
-
-```mermaid
-flowchart LR
-    root["Candidate Root Key<br/>SLH-DSA-SHA2-192s (48 B PK)<br/>Cold / Offline"]
-    ctrl["GuardedCandidateOp<br/>Locks operatorAddress,<br/>rewardAddress & self-stake"]
-    cert["SubtreeCert (once per rotation)<br/>52 B XMSS PK + epoch window<br/>16,224 B SLH-DSA sig"]
-    xmss["Volatile XMSS-SHA2_16_192<br/>RAM-only, 65,536 leaves<br/>1,636 B per BFT vote/commit"]
-    ckpt["Epoch Finality Checkpoint<br/>Every 1,440 blocks<br/>Stateless SLH-DSA-SHA2-192s"]
-
-    root -->|"authorizes"| ctrl
-    root -->|"certifies"| cert
-    cert -->|"enables hot signing"| xmss
-    root -->|"co-signs epoch boundary"| ckpt
-```
-
----
+The guard follows the immutable candidate identifier through ownership changes.
+An ECDSA owner key alone cannot transfer a guarded candidate, change its
+operator, deactivate it, or redirect locked rewards. The upgrade is staged at
+three new fork heights; existing historical validation remains unchanged.
 
 ## Abstract
 
-This IIP specifies a three-stage consensus and staking upgrade that replaces
-`secp256k1` block/vote endorsements (`endorsement/endorsement.go`), `IIP-52`
-`BLS12-381` aggregate signatures, ECDSA-only candidate management
-(`CandidateRegister` / `CandidateUpdate`), and `secp256k1` validator P2P
-identities with hash-based post-quantum primitives:
+IIP-65 protects eligible voter buckets. This IIP extends hash-based authorization
+to candidate control and replaces classical consensus authentication. It defines
+candidate actions and shared mutation checks, canonical signed transcripts,
+subtree lifecycle rules, separate mint and round-proposal signatures, delayed
+epoch checkpoints, and authenticated validator connections.
 
-* **Candidate control-plane guard (`§3`)**: Adds `BindCandidateGuard` and
-  `GuardedCandidateOp` (reusing the `IIP-65` transcript and replay-counter
-  discipline) so an elected candidate's `operatorAddress`, `rewardAddress`,
-  self-stake bucket, and `IIP-59` reward routing cannot be modified by an
-  ECDSA key alone.
-* **Two-tier pure-hash Roll-DPoS endorsements (`§4–§5`)**: Introduces
-  `SubtreeCert` and `EndorsementV2` using NIST SP 800-208 `XMSS-SHA2_16_192`
-  (`algID = 0x30`, `52 B` public key, `1,636 B` signature) under an
-  `SLH-DSA-SHA2-192s` (`algID = 0x12`) root or consensus sub-root key, with
-  strict in-memory-only subtree lifecycle rules that eliminate stateful
-  rollback hazards.
-* **Stateless epoch finality checkpoints (`§6`)**: Adds a stateless
-  `SLH-DSA-SHA2-192s` quorum checkpoint on the terminal block of every epoch,
-  permitting safe pruning of historical per-block `XMSS` signatures.
-* **Validator P2P mesh hardening (`§8`)**: Binds validator and sentry `go-libp2p`
-  peer identities to rotating `SLH-DSA`-signed session certificates over
-  `TLS 1.3` / `QUIC` with `X25519MLKEM768` key exchange (plus optional symmetric
-  pre-shared keys on the 24-delegate mesh).
+The baseline inspected for this revision is `iotex-core-redtest` commit
+`cf4bdf2aa810623532b6e3c9e8f03bbdc488f415` (`v2.5.2-5-gcf4bdf2aa`).
+The v2.5.2 / Zanzibar architecture registers `Candidate.BLSPubKey` under
+IIP-52 Part 1 (Xingu / Zanzibar); `BlockHeader.Signature`, footer endorsements,
+and `ConsensusVote` endorsements still use 65-byte secp256k1 signatures.
+BLS registration is not BLS consensus. This proposal supersedes the unmerged
+BLS consensus/header work in iotex-core PRs #4843, #4851, and #4857; the intended
+mainnet path never introduces BLS12-381 consensus signatures.
 
----
+The IoTeX 3.0 End-to-End Post-Quantum Roadmap's cold custody, dedicated consensus
+authority, ephemeral signing, checkpoint, and hybrid transport architecture is
+preserved. This revision corrects its Draft 1-derived owner identity, timing,
+wire accounting, and performance assumptions. Those roadmap estimates are not
+consensus rules or measured results. This specification does not claim that
+IIP-66 is implemented in the inspected checkout.
 
 ## Motivation
 
-### 1. Closing the consensus and candidate-control gap left by IIP-65
+A compromise of candidate owner keys can bypass a profile-only guard by calling
+`CandidateTransferOwnership`. A compromise of operator signing keys can forge
+consensus votes regardless of voter bucket protection. Both surfaces need
+protection, with enforcement below the individual action handlers.
 
-IIP-65 explicitly lists candidate operator keys, candidate reward keys,
-candidate self-stake buckets, and `IIP-59` reward routing under *Residual
-exposure*: even if 100% of voter buckets enter Bunker Mode, an adversary with a
-Cryptographically Relevant Quantum Computer (CRQC) can still:
-
-1. **Forge Roll-DPoS finality directly**: Recover the `secp256k1` operator keys
-   or `BLS12-381` signing keys of 17 out of 24 active delegates via Shor's
-   algorithm (full coherent Shor circuits for 256-bit elliptic curves are
-   already down to `~1,243` logical qubits and `~23M` Toffoli gates in open
-   literature) and sign arbitrary competing `COMMIT` quorums.
-2. **Hijack elected candidates via staking control actions**: Recover a
-   candidate owner's exposed `secp256k1` key and submit `CandidateUpdate` to
-   point `operatorAddress` and `rewardAddress` to attacker-controlled keys.
-3. **Isolate or spoof consensus nodes on P2P**: Forge `secp256k1` / `Ed25519`
-   `go-libp2p` `PeerID` handshakes or decrypt recorded `X25519` Noise traffic.
-
-### 2. Why IoTeX's 24-delegate Roll-DPoS unlocks 100% pure-hash consensus
-
-Chains with hundreds of thousands of validators cannot easily adopt stateless
-hash signatures per slot without complex STARK recursion, and often fall back to
-structured lattices (`ML-DSA` / Falcon) or algebraic hashes (`Poseidon2`).
-Meanwhile, naively attaching 24 stateless `SLH-DSA-SHA2-192s` (`16,224 B`) or
-lattice+hash hybrid (`20,851 B`) signatures to every IoTeX block produces
-`389–500 KB` of signatures per block (`4.9–6.3 TB/year` at 2.5-second blocks),
-straining block propagation across multi-round BFT (`PROPOSAL`, `LOCK`,
-`COMMIT`).
-
-IoTeX's small, professionally operated **24-delegate** committee makes a much
-cleaner point in the design space practical: **NIST SP 800-208 `XMSS-SHA2_16_192`
-ephemeral subtrees** certified by cold **`SLH-DSA-SHA2-192s`** roots.
-
-* **100% pure SHA-2 security (zero lattice or algebraic-hash assumptions)**:
-  Both tiers rely exclusively on standard `SHA-256` / `SHA-512` preimage,
-  second-preimage, and PRF properties—immune to both quantum period-finding and
-  AI-driven algebraic attacks on structured lattices (`LIP` / module rings) or
-  low-degree $\mathbb{F}_p$ hashes (`Poseidon2`).
-* **Smaller and faster to verify than Category-5 lattices**: One
-  `XMSS-SHA2_16_192` signature is **1,636 bytes**—nearly **3× smaller** than
-  `ML-DSA-87` (`4,627 B`) and **10× smaller** than `SLH-DSA-SHA2-192s`
-  (`16,224 B`), verifying in ~1,200 `SHA-256` compressions (`< 0.15 ms` on a
-  single core with SHA extensions).
-* **No persistent stateful-counter hazard**: A height-16 tree (`65,536` leaves)
-  takes `< 25 ms` to build in RAM and covers `~15` full epochs of BFT signing.
-  Because tree generation is cheap, a validator **never** reloads a partially
-  used `XMSS` tree from disk: any process restart discards the old tree and
-  activates a fresh subtree with a strictly higher `subtreeSeq`.
-
----
+Roll-DPoS also permits a different delegate to re-propose a locked block. The
+block's original hash must survive that change of proposer. A single signature
+serving both block minting and round proposal cannot express this correctly.
 
 ## Specification
 
-The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as in
-RFC 2119.
+The key words MUST, MUST NOT, SHOULD, and MAY are interpreted as in RFC 2119.
+All new rules are fork-gated. `ParamsV1` denotes the parameters in this revision;
+changes require a new version and preserve historical replay.
 
-### 1. Activation and three-stage rollout
+### 1. Activation and code boundaries
 
-This IIP activates across three governance-set hard-fork heights
-(`QConGuardHeight < QConDualHeight < QConPureHeight`):
+`QConGuardHeight < QConDualHeight < QConPureHeight` are governance-assigned new
+fork heights, not changes to existing named forks. Dual and Pure heights MUST
+be epoch boundaries. Before activation, the implementation MUST demonstrate a
+full eligible committee and pass the release gates in §11. Insufficient eligible
+candidates MUST NOT cause a fallback to unguarded delegates.
 
-1. **Stage A — `QConGuardHeight` (Candidate Guard & Registry)**: Enables
-   `BindCandidateGuard`, `GuardedCandidateOp`, and pre-registration of delegate
-   `SubtreeCert` certificates. Consensus block/vote validation remains unchanged.
-2. **Stage B — `QConDualHeight` (Dual-Signed Roll-DPoS)**: Active delegates MUST
-   attach valid `EndorsementV2` (`XMSS`) signatures alongside legacy `secp256k1`
-   / `IIP-52` `BLS12-381` endorsements on all `PROPOSAL`, `LOCK`, and `COMMIT`
-   messages, and MUST produce `EpochFinalityCheckpoint` signatures at epoch
-   boundaries. A consensus message is valid in Stage B only if **both** classical
-   and post-quantum endorsements verify. Candidates without an active
-   `CandidateGuardRecord` and valid `SubtreeCert` are ineligible for the active
-   24-delegate set (`Proposers` / `Delegates` selection filters them out, just
-   as `IIP-61` filters inactive candidates).
-3. **Stage C — `QConPureHeight` (Pure-Hash Consensus; BLS & ECDSA Sunset)**:
-   Legacy `secp256k1` consensus endorsements and `IIP-52` `BLS12-381` aggregate
-   signatures are removed from new blocks and votes. `CandidateRegister` for new
-   candidates MUST bind a PQ guard at creation, and unguarded candidates are
-   excluded from consensus selection.
+| Stage | Rules |
+|---|---|
+| A: `QConGuardHeight` | Enable candidate guards, guarded operations, certificate registration, and the shared mutation layer. Classical consensus remains unchanged. |
+| B: `QConDualHeight` | Require both secp256k1 and XMSS for votes and proposals, and a PQ mint witness. Enable epoch checkpoints. Filter `Proposers` / `Delegates` by active guard and non-empty PoP-verified consensus sub-root, in addition to existing IIP-61 eligibility. |
+| C: `QConPureHeight` | Require PQ headers, votes, and proposals exclusively. Retire BLS registration and `EnforceBLSPoP` requirements; retain all existing proto/state fields and historical validation. Require new `CandidateRegister` to atomically bind a guard, using the same BIND checks after computing its immutable ID. |
 
-### 2. Algorithms (`ParamsV1`)
+`Candidate.GetIdentifier().Bytes()` is `candidateID(20)`. In
+`action/protocol/staking/candidate.go`, a legacy candidate without `Identifier`
+returns its owner. `handler_candidate_transfer_ownership.go` freezes that
+original owner into `Identifier` before changing `Owner`. After Upernavik
+(`!CandidateIdentifiedByOwner`), `state.CandidateNamespace` keys and
+`state.Candidate.Identity` use this identifier. Guard keys MUST use the same
+identifier, never the mutable owner, operator, reward address, or candidate name.
+Binding a legacy candidate MUST freeze its effective identifier in the same
+snapshot; it MUST NOT change the identifier's value.
 
-Algorithm identifiers follow the `IIP-64 §4.1.3` canonical registry (allocating
-`0x30` from the `0x30–0x3F` consensus `XMSS` range reserved in `IIP-64 §4.1.3`,
-and reusing `0x12` identically to `IIP-65 §2`):
+`Header.HashHeaderCore()`, `Header.HashHeader()`, and `Block.HashBlock()` retain
+`hash.Hash256b`, BLAKE2b-256. BLAKE2b is a ChaCha-derived ARX construction with
+no algebraic ring/group assumption; this does not mean it has no mathematical
+structure or makes it immune to cryptanalysis. IIP-66 domains and certificate
+IDs use SHA-256, and acceptance call hashes use SHA-512. Neither
+`ConsensusVote.Hash()` nor `blockProposal.Hash()` may construct IIP-66 signed
+transcripts: their legacy `proto.Marshal` paths are not this IIP's canonical
+encoding. No `BlockHeaderCore` schema change is required.
 
-| `algID` | Role | Algorithm | NIST Level | Public Key | Signature | Capacity | Standard / OID |
-|---|---|---|---|---|---|---|---|
-| `0x12` | Candidate Root, Consensus Sub-Root, Epoch Checkpoint, Peer Identity | `SLH-DSA-SHA2-192s` | Category 3 (192-bit) | 48 B | 16,224 B | Stateless | NIST FIPS 205 (`slh_sign` / `slh_verify`, pure external) |
-| `0x30` | Ephemeral Consensus Subtree (`EndorsementV2`) | `XMSS-SHA2_16_192` | Category 3 (192-bit, $n=24, w=16, h=16$) | 52 B | 1,636 B | $2^{16} = 65,536$ one-time leaves | NIST SP 800-208 §5.1 (`OID = 0x0000000E`) |
+### 2. Algorithms and encoding
 
-Reserved identifiers for future `ParamsV2` agility forks (MUST be rejected under
-`ParamsV1`):
+| ID | Algorithm | Public key | Signature | Use |
+|---|---|---|---|---|
+| `0x12` | SLH-DSA-SHA2-192s | 48 B | 16,224 B | Cold root, consensus sub-root, checkpoints, peer certificates |
+| `0x30` | XMSS-SHA2_16_192, OID `0x0000000E` | 52 B | 1,636 B | Ephemeral BFT signatures |
 
-* `0x14`: `SLH-DSA-SHA2-256s` (`64 B` PK, `29,792 B` Sig, Category 5)
-* `0x16` (or `SHAKE` equivalent): `SLH-DSA-SHAKE-192s` (`48 B` PK, `16,224 B` Sig, orthogonal sponge kernel)
-* `0x31`: `XMSS-SHA2_16_256` (`68 B` PK, `2,692 B` Sig, NIST SP 800-208 `OID = 0x00000002`, Category 5)
-* `0x32`: `XMSS-SHAKE256_16_192` (`52 B` PK, `1,636 B` Sig, NIST SP 800-208 `OID = 0x00000012`, orthogonal sponge kernel)
+SLH-DSA uses the final [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)
+pure external interface, including its SHA-512 instantiation for this parameter
+set. No intermediate prehash replaces the message. XMSS uses the parameter set
+and algorithm in [NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final).
+Software RAM-only signing is an operational profile of this IIP, not a claim of
+full SP 800-208 deployment compliance: that publication additionally requires
+non-exportable hardware key/signature generation.
 
-**Normative cryptographic constraints:**
-
-1. **No algebraic hashes**: Arithmetic/algebraic hash functions over prime or
-   extension fields (including `Poseidon`, `Poseidon2`, `Rescue`, and `Monolith`)
-   MUST NOT be used in any candidate guard, consensus subtree, or finality
-   checkpoint.
-2. **Exact `XMSS-SHA2_16_192` layout**: Per NIST SP 800-208 §5.1, $n = 24$,
-   Winternitz parameter $w = 16$, $\mathrm{len}_1 = 48$, $\mathrm{len}_2 = 3$,
-   $\mathrm{len} = 51$, tree height $h = 16$. The 52-byte public key is
-   `uint32_be(0x0000000E) || root(24) || SEED(24)`. The 1,636-byte signature is
-   `uint32_be(leafIndex) || r(24) || sig_ots(51 × 24 = 1,224) || auth_path(16 × 24 = 384)`.
-   Implementations MUST verify that the first 4 bytes of the public key equal
-   `0x0000000E` and that `leafIndex < 65536`.
-3. **Verify-Before-Release (Fault-Injection Defense)**: Every node or offline
-   tool producing an `SLH-DSA` (`0x12`) or `XMSS` (`0x30`) signature MUST run
-   the full verification routine over the resulting signature bytes, public key,
-   and reconstructed transcript in memory before writing to network sockets or
-   output files. If verification fails, the signer MUST zeroize the buffer,
-   abort emission, and (for `XMSS`) retire the active subtree immediately.
-
-### 3. Candidate Guard and Validator Control Plane
-
-#### 3.1 State: `CandidateGuardRecord`
-
-Stored in the native staking state namespace under prefix `CandGuardPrefix`
-keyed by candidate immutable `owner` address (`20 B`):
+For XMSS, `n = 24`, `w = 16`, `len1 = 48`, `len2 = 3`, `len = 51`, `h = 16`:
 
 ```
-CandidateGuardRecord {
-    rootAlgID:          uint32   // 0x12 under ParamsV1
-    rootPubKey:         [48]byte // SLH-DSA-SHA2-192s cold root public key
-    consensusSubRootPK: [48]byte // optional delegated SLH-DSA-192s key for SubtreeCerts (all-zero if unused)
-    generation:         uint64   // increments on ROTATE_ROOT
-    nonce:              uint64   // increments on every GuardedCandidateOp
-    highestSubtreeSeq:  uint64   // highest SubtreeCert sequence registered on-chain or observed in finalized blocks
-    rewardRoutingLocked: bool    // when true, IIP-59 reward destination changes require GuardedCandidateOp
-    boundHeight:        uint64
-}
+xmssPubKey    = uint32(0x0000000E) || root(24) || SEED(24)
+xmssSignature = uint32(leafIndex) || r(24) || sig_ots(1224) || auth_path(384)
 ```
 
-Uniqueness invariant: Neither `rootPubKey` nor a nonzero `consensusSubRootPK`
-may be shared across two distinct candidates (`ErrDuplicateCandidatePQKey`).
+Reject an incorrect OID, an index outside `[0, 65535]`, or inconsistent outer
+and inner indices. Unknown algorithm IDs—including the IIP-64 §4.1.3 agility
+reservations `0x14` (`SLH-DSA-SHA2-256s`), `0x22` (`SLH-DSA-SHAKE-192s`),
+`0x31` (`XMSS-SHA2_16_256`), and `0x32` (`XMSS-SHAKE256_16_192`)—MUST be
+rejected under `ParamsV1`. Algebraic hashes such as Poseidon, Poseidon2,
+Rescue, and Monolith MUST NOT replace the specified hash functions.
 
-#### 3.2 Action: `BindCandidateGuard`
+Every signer MUST verify its generated signature against the reconstructed
+message before release. A failure aborts emission, zeroizes the result, and
+retires the affected XMSS tree. This mitigates transient faults; it is not
+protection against a malicious signer or a complete compromise of its host.
 
-Sent once by the candidate's current ECDSA `owner` while unguarded (at or after
-`QConGuardHeight`):
+**Canonical encoding.** Integers in fixed transcripts and fixed records are
+unsigned, big-endian, with stated widths. `bool` is one byte, zero or one.
+`bytes(x) = uint32(len(x)) || x`; raw fixed-width addresses and hashes have no
+length prefix. Strings use exact valid UTF-8, without normalization.
 
-* Carries `candidateOwner(20)`, `rootAlgID`, `rootPubKey(48)`, optional
-  `consensusSubRootPK(48)`, `rewardRoutingLocked(bool)`, `anchorHeight`,
-  `anchorHash(32)`, `deadline`, and an `ACCEPT` signature (`16,224 B`) produced
-  by `rootPubKey` over the `CAND_ACCEPT` transcript (`§7`) proving possession of
-  the `SLH-DSA` secret key.
-* If the candidate also owns a self-stake bucket that is not yet guarded under
-  `IIP-65`, `BindCandidateGuard` MAY atomically bind `rootPubKey` as that
-  self-stake bucket's `IIP-65` guard in the same state transition.
+Protobuf action, nested-message, and storage encodings MUST have ascending
+field order, each field once, minimal varints, omitted proto3 defaults, and no
+unknown fields. Reject other encodings, including explicit defaults, duplicate
+fields, invalid booleans and trailing bytes. Present message fields must be
+non-empty except the defined empty operation payload. Proto3 message presence
+is significant. This is the IIP-65 §4 rule, applied recursively; calling a
+runtime's deterministic marshal option alone is insufficient. Fixed records
+below are concatenations, not protobuf encodings. Protobuf storage wraps a
+fixed record in a `bytes` field when specified.
 
-Once a `CandidateGuardRecord` exists for a candidate:
+### 3. Candidate guard and control plane
 
-* Legacy ECDSA-authorized `CandidateUpdate`, `CandidateActivate`,
-  `CandidateEndorsement`, self-stake `Unstake` / `WithdrawStake` /
-  `TransferStake`, and (when `rewardRoutingLocked == true`) `IIP-59` reward
-  destination changes targeting that candidate MUST fail with
-  `ErrCandidateGuarded`.
+#### 3.1 State and key roles
 
-#### 3.3 Action: `GuardedCandidateOp`
+`rootPubKey` is the offline cold authority for ownership, profile, self-stake,
+reward routing, and emergency revocation/rotation. `consensusSubRootPK` is a
+separate online validator/HSM authority for `SubtreeCert`, `EPOCH_FINAL`, and
+`PEER_CERT`; it confers no candidate-management grant. An absent sub-root is
+empty, not an all-zero key. Non-empty all-zero keys are invalid. The root and
+sub-root MUST differ, and neither may be shared with another candidate's root
+or sub-root (`ErrDuplicateCandidatePQKey`). Key uniqueness is checked against
+all active records, not only the elected committee.
 
-Any sponsor account may submit `GuardedCandidateOp` (paying gas in a legacy
-envelope before `IIP-64`, or in a `Type 0x05` PQ envelope once `IIP-64` is
-active). Authorization derives solely from `rootPubKey` signing the `CAND_CALL`
-transcript (`§7`). Supported `op` codes:
+All records below live in `state.StakingNamespace`:
 
-| `op` | Operation | Effect |
+| Proposed one-byte tag | Key suffix | Canonical protobuf value |
 |---|---|---|
-| `1` | `UPDATE_PROFILE` | Updates candidate `name`, `operatorAddress`, and/or `rewardAddress`. |
-| `2` | `SET_CONSENSUS_SUBROOT` | Sets, rotates, or revokes (zeros) `consensusSubRootPK`, incrementing `highestSubtreeSeq` floor if requested. |
-| `3` | `PUBLISH_SUBTREE_CERT` | Optionally anchors one or more `SubtreeCert` records in staking state ahead of their target epoch window. |
-| `4` | `ROTATE_ROOT` | Replaces `rootPubKey` (requires both current `rootPubKey` `CAND_CALL` signature and incoming `newRootPubKey` `CAND_ACCEPT` signature; increments `generation` and resets `nonce = 0`). |
-| `5` | `SET_REWARD_ROUTING` | Updates locked `IIP-59` voter/delegate reward destination and compounding target. |
+| `_candGuard = 14` | `candidateID(20)` | `CandidateGuardRecord` |
+| `_subtreeCert = 15` | `candidateID(20) || certID(32)` | `StoredSubtreeCert` |
+| `_consensusCursor = 16` | `candidateID(20)` | `ConsensusCursor` |
+| `_epochCheckpoint = 17` | `uint64(epochNum)` | `StoredEpochCheckpoint` |
 
-### 4. Ephemeral Subtree Certificates (`SubtreeCert`) and Volatile-Only Discipline
+These explicit tags MUST be confirmed against the merged namespace registry
+before activation. Tags 0–5 are used in `protocol.go`; 6–8 are already used by
+contract staking / copy-on-write; 9–12 are used or proposed by IIP-65 / iips#93.
+Do not allocate by appending to an unrelated `iota` enumeration.
 
-#### 4.1 `SubtreeCert` structure (`16,334 bytes`)
-
-To avoid signing every 2.5-second BFT message with a 16 KB `SLH-DSA` signature,
-each delegate certifies short-lived `XMSS-SHA2_16_192` subtrees using either its
-`rootPubKey` (offline batch pre-signing) or its `consensusSubRootPK` (automated
-epoch rotation):
-
+```protobuf
+message CandidateGuardRecord {
+  uint32 rootAlgID = 1;
+  bytes rootPubKey = 2;
+  uint32 subRootAlgID = 3;
+  bytes consensusSubRootPK = 4;
+  uint64 generation = 5;
+  uint64 nonce = 6;
+  uint64 minSubtreeSeqFloor = 7;
+  bool rewardRoutingLocked = 8;
+  uint64 boundHeight = 9;
+  RewardRouting routing = 10; // present only for locked routing
+  bytes protectedSelfStakeBuckets = 11; // sorted distinct uint64 indices
+}
+message StoredSubtreeCert { bytes certificate = 1; }
+message ConsensusCursor {
+  uint64 highestSubtreeSeq = 1;
+  bytes certID = 2;
+  uint32 lastFinalizedLeafIndex = 3;
+  bool hasFinalizedLeaf = 4;
+}
+message StoredEpochCheckpoint { bytes checkpoint = 1; }
 ```
-SubtreeCert {
-    version:        uint8    // 0x01
-    signerRole:     uint8    // 0x01 = rootPubKey, 0x02 = consensusSubRootPK
-    subtreeAlgID:   uint32   // 0x30 (XMSS-SHA2_16_192)
-    candidateOwner: [20]byte // immutable candidate owner address
-    generation:     uint64   // must match CandidateGuardRecord.generation
-    subtreeSeq:     uint64   // strictly increasing sequence number per candidate
-    startEpoch:     uint64   // inclusive first epoch valid for signing
-    endEpoch:       uint64   // inclusive last epoch valid (endEpoch - startEpoch + 1 <= MAX_SUBTREE_EPOCHS = 8)
-    xmssPubKey:     [52]byte // OID(4) || root(24) || SEED(24)
-    slhSignature:   [16224]byte // FIPS 205 signature over SUBTREE_CERT transcript (§7)
+
+An absent guard means generation and nonce zero. BIND sets generation to one
+and nonce to zero. Each successful guarded operation increments nonce once,
+including rotation; it never resets. Root replacement increments generation
+once. A sub-root change also increments generation, invalidating all existing
+certificates. Counters and sequence floors never decrease; overflow fails with
+`ErrGuardMismatch`. This version has no clear-guard operation or ECDSA recovery.
+
+Writes, including native candidate/bucket and routing effects, MUST share one
+state-manager snapshot and revert atomically. Each new storage type MUST have
+`RegisterObjectStorage` registration in `state/factory/erigonstore/registry.go`,
+with distinct storage-object indices and both legacy and Erigon backend replay,
+historical-read, and rollback tests. The namespace registration alone is not
+sufficient. Secondary indices are derived data and cannot change validity.
+
+#### 3.2 `BindCandidateGuard`
+
+```protobuf
+message BindCandidateGuard {
+  bytes candidateID = 1; // 20
+  uint32 rootAlgID = 2;
+  bytes rootPubKey = 3; // 48
+  bytes acceptSig = 4; // 16224, CAND_ACCEPT
+  uint32 subRootAlgID = 5;
+  bytes consensusSubRootPK = 6;
+  bytes subRootAcceptSig = 7; // SUBROOT_ACCEPT when sub-root present
+  bool rewardRoutingLocked = 8;
 }
 ```
 
-`certID = SHA-256(SubtreeCert_bytes)` uniquely identifies the certified subtree.
+BIND has no sponsor field or anchor, matching IIP-65: the execution-time owner
+submits it directly, and its account envelope authorizes the configuration.
+It succeeds only for an existing unguarded candidate and that candidate's owner.
+Verify root acceptance with `newGeneration = 1`, `resultingOwner = Owner`, and
+`callHash = 0^64`. A non-empty sub-root requires algorithm `0x12`, a 48-byte key,
+and a 16,224-byte `SUBROOT_ACCEPT` signature with `targetGeneration = 1` and
+`callHash = 0^64`. Otherwise all three sub-root fields MUST be empty/zero.
+The root's acceptance authorizes installing its key; it does not independently
+authorize the owner's BIND configuration. Binding before ECDSA compromise is
+therefore essential, as in IIP-65.
 
-* **Amortized distribution**: A delegate broadcasts its next `SubtreeCert` on
-  the consensus P2P topic (or registers it via `PUBLISH_SUBTREE_CERT`) ahead of
-  `startEpoch`, and attaches the full `SubtreeCert` **only on the first block
-  footer** signed under `certID` (or whenever requested by a syncing peer). All
-  subsequent votes and block footers under that subtree reference the 32-byte
-  `certID` (`0 B` of `SLH-DSA` overhead on 99.9% of blocks).
-* **Bounded lifetime**: `endEpoch - startEpoch + 1` MUST NOT exceed
-  `MAX_SUBTREE_EPOCHS = 8` (`11,520` blocks post-Wake, consuming `~35,000` of
-  the `65,536` leaves under normal 3-step BFT, leaving `> 30,000` leaves of
-  headroom for view-change rounds).
+If routing is locked, copy the execution-time effective IIP-59 routing into the
+record atomically. Resolve and freeze its account association before the owner
+can change it (§3.5). Verify every signature before any write. Invalid PoP fails
+with `ErrGuardSignature`. A typo or unowned sub-root MUST NOT become eligible,
+addressing the same key-possession failure addressed by Zanzibar's
+`EnforceBLSPoP`. No implicit IIP-65 bucket bind is performed: its scope excludes
+self-stake buckets; this IIP provides separate candidate self-stake protection.
 
-#### 4.2 Mandatory Volatile-Only Signer Rules
+#### 3.3 `GuardedCandidateOp`
 
-Consensus nodes MUST implement the following state-safety rules for `0x30`
-(`XMSS-SHA2_16_192`):
-
-1. **RAM-only secret key**: The 72-byte `XMSS` secret seed (`SK_SEED || SK_PRF`)
-   and BDS authentication-path state MUST reside exclusively in page-locked
-   volatile memory (`mlock` / `VirtualLock` with `MADV_DONTDUMP`), derived fresh
-   from OS CSPRNG mixed with hardware timer jitter and Linux `/sys/firmware/acpi/tables/VMGENID`
-   (where present). **Writing an `XMSS` secret seed or checkpointed leaf index
-   to disk is strictly prohibited.**
-2. **Atomic one-way leaf counter**: An in-process atomic counter `nextLeaf`
-   starts at `0`. Before signing a consensus digest, the signer atomically
-   fetches-and-increments `nextLeaf`. If `nextLeaf >= 65536` (or `>= 60000` soft
-   rotation mark), the node switches immediately to its next pre-generated
-   standby `SubtreeCert`.
-3. **Discard-on-restart**: Because the secret seed is never persisted, any
-   process crash, reboot, or container reschedule destroys the active `XMSS`
-   tree. On startup, the node reads `highestSubtreeSeq` from chain state and
-   peers, sets `newSubtreeSeq = max(localWallClockMillis, highestSubtreeSeq + 1)`
-   (using millisecond Unix timestamp floor ensures monotonicity even before peer
-   sync completes), generates a fresh `XMSS` tree in `< 25 ms`, signs a new
-   `SubtreeCert` (or loads the next unused offline pre-signed `SubtreeCert` from
-   an append-only one-time file slot shredded via `unlink+fsync` *before*
-   loading into RAM), and resumes voting. **Zero `XMSS` leaf reuse is possible
-   across restarts.**
-4. **VM snapshot & clone protection**: Signers MUST monitor OS VM-generation ID
-   (`/dev/vmgen0` / hypervisor generation counter) before each signature; if the
-   generation ID changes, the signer MUST immediately zeroize the in-memory
-   `XMSS` key and rotate to a fresh `SubtreeCert`. Operators MUST NOT run
-   live-memory VM snapshots or active-active clones sharing the same
-   `consensusSubRootPK`.
-
-### 5. Roll-DPoS Consensus Votes, Proposals, and `BlockFooter`
-
-#### 5.1 `EndorsementV2` wire layout
-
-`EndorsementV2` extends `iotextypes.Endorsement` for `ConsensusVote`
-(`PROPOSAL = 0`, `LOCK = 1`, `COMMIT = 2`), `blockProposal`, and `block.Footer`:
-
-```
-EndorsementV2 {
-    candidateOwner: [20]byte // identifies the signing delegate in the active 24-delegate set
-    certID:         [32]byte // SHA-256 of the active SubtreeCert
-    subtreeSeq:     uint64   // mirrors SubtreeCert.subtreeSeq
-    leafIndex:      uint32   // 0 .. 65535
-    timestampNano:  uint64   // UTC Unix nanoseconds
-    xmssSignature:  [1636]byte
-    inlineCert:     optional SubtreeCert // present ONLY when introducing a new certID on-chain
+```protobuf
+message NewRootGuard {
+  uint32 rootAlgID = 1;
+  bytes rootPubKey = 2;
+  bytes acceptSig = 3;
+}
+message RewardRouting {
+  bytes rewardAddress = 1;       // 20, nonzero
+  uint32 blockCommissionBps = 2; // 0..10000
+  bool autoDeposit = 3;
+  uint64 autoDepositBucketIndex = 4; // positive iff autoDeposit
+  uint32 epochCommissionBps = 5; // 0..10000; separate IIP-59 reward stream
+}
+message GuardedCandidateOp {
+  bytes candidateID = 1;
+  uint64 generation = 2;
+  uint64 nonce = 3;
+  uint64 deadline = 4;
+  uint32 op = 5;
+  string name = 6;
+  bytes operatorAddress = 7;
+  bytes rewardAddress = 8;
+  bytes blsPubKey = 9;
+  bytes newOwner = 10;
+  NewRootGuard newRootGuard = 11;
+  uint64 selfStakeBucketIndex = 12;
+  uint32 deactivateOp = 13;
+  uint32 subRootAlgID = 14;
+  bytes consensusSubRootPK = 15;
+  bytes subRootAcceptSig = 16;
+  uint64 minSubtreeSeqFloor = 17;
+  bytes subtreeCert = 18;
+  RewardRouting rewardRouting = 19;
+  bytes sig = 20;                // current root over CAND_CALL
+  bytes sponsor = 21;            // empty or exact nonzero 20-byte sender
+  uint64 anchorHeight = 22;
+  bytes anchorHash = 23;         // 32
+  bytes blsPop = 24;             // existing BLS PoP, UPDATE_PROFILE only
 }
 ```
 
-Fixed per-endorsement size (without `inlineCert`): **`1,708 bytes`**.
+Unknown ops and unused non-default fields are invalid actions. All operations
+carry exactly one current-root signature. `newRootGuard` contains algorithm
+`0x12`, a nonzero 48-byte key, and one acceptance signature. A profile's omitted
+field means unchanged; supplying its current value is permitted. Every SLH
+signature field has exactly 16,224 bytes when required and is empty otherwise.
+If UPDATE_PROFILE changes rewardAddress while routing is locked, its scoped
+grant also changes `routing.rewardAddress` to the signed value, preserving the
+commission and compounding fields; it cannot silently unlock routing.
 
-#### 5.2 Consensus verification and anti-equivocation rules
+| Op | Name | Allowed payload fields and effect |
+|---|---|---|
+| 1 | `UPDATE_PROFILE` | `name`, `operatorAddress`, `rewardAddress`, optional `blsPubKey` with `blsPop`; at least one profile field present. Apply current name/address uniqueness and profile validation. BLS bytes are allowed only before `QConPureHeight`, with the existing BLS key/PoP validation (`VerifyBLSPop` bound to candidateID); PoP without a key is invalid. Both BLS fields MUST be empty in Stage C. |
+| 2 | `TRANSFER_OWNERSHIP` | Required `newOwner`, optional `newRootGuard`. Preserve `candidateID`; apply existing owner uniqueness and self-stake-clear/vote-weight semantics. Without a replacement retain the current root. With a replacement require CAND_ACCEPT, advance generation, clear the sub-root, and retain the sequence floor. |
+| 3 | `ACTIVATE_SELF_STAKE` | `selfStakeBucketIndex` only (zero is a valid bucket index). Reuse `CandidateActivate` checks, including bucket ownership/endorsement, maturity and self-stake eligibility. |
+| 4 | `DEACTIVATE` | `deactivateOp` only: `0 = REQUEST`, `1 = CONFIRM`. Reuse IIP-61 request/confirm timing, state and vote-weight transitions; no shortcut of the exit delay. |
+| 5 | `SET_VOTER_REWARD_OPT_IN` | No payload fields. Reuse the one-way IIP-59 opt-in, including its already-opted-in failure. |
+| 6 | `SET_CONSENSUS_SUBROOT` | `subRootAlgID`, `consensusSubRootPK`, `subRootAcceptSig`, `minSubtreeSeqFloor`. Non-empty key requires SUBROOT_ACCEPT for `generation+1`; empty key requires zero algorithm and empty signature and revokes consensus authority. Advance generation in either case. Floor MUST be at least the current floor. |
+| 7 | `PUBLISH_SUBTREE_CERT` | Exactly one fixed `SubtreeCert` in `subtreeCert`; verify its issuer, ID, generation, sequence and epoch window. This op cannot reserve arbitrary keys or grant candidate authority to a sub-root. |
+| 8 | `ROTATE_ROOT` | Required `newRootGuard` only; CAND_ACCEPT binds SHA-512(CAND_CALL), advance generation, clear the sub-root, retain the floor. Same-key rotation is permitted and still invalidates outstanding authorizations. |
+| 9 | `SET_REWARD_ROUTING` | Required `rewardRouting` only. Atomically replace the candidate's complete IIP-59 routing, set `rewardRoutingLocked = true` permanently, and apply existing commission/compounding eligibility and snapshot timing. |
 
-For a message at block `height` (belonging to `epochNum`) and BFT `(round, topic)`:
+At BIND, record the current self-stake index, if settled, in
+`protectedSelfStakeBuckets`; ACTIVATE_SELF_STAKE adds the new index. Encode the
+set as concatenated sorted distinct big-endian uint64 values (empty is omitted).
+Old indices remain protected after transfer, replacement or deactivation clears
+the active reference. All bucket paths MUST resolve these persistent links,
+including through a derived reverse index; an absent index cannot bypass checks.
+A candidate cannot claim a bucket already protected by another candidate.
 
-1. `candidateOwner` MUST be an active member of the 24-delegate committee for
-   `epochNum` (and the designated round proposer if the message is a
-   `blockProposal`).
-2. Look up `SubtreeCert` by `certID` (from state, verified `inlineCert`, or peer
-   cert cache). Verify `SubtreeCert` against the candidate's `CandidateGuardRecord`
-   as of the epoch start snapshot: `generation` MUST match, `epochNum` MUST
-   satisfy `startEpoch <= epochNum <= endEpoch`, and `slh_verify` MUST succeed
-   (cached after first verification—**0 `SLH-DSA` verifications on subsequent
-   blocks!**).
-3. **Subtree & leaf monotonicity**:
-   * In finalized `BlockFooter` state, each delegate tracks
-     `(lastFinalizedSubtreeSeq, lastFinalizedLeafIndex)`. In a newly finalized
-     block, each `COMMIT` endorsement MUST satisfy either
-     `subtreeSeq > lastFinalizedSubtreeSeq`, or
-     `(subtreeSeq == lastFinalizedSubtreeSeq && leafIndex > lastFinalizedLeafIndex)`.
-   * In live BFT gossip (`endorsementmanager.go`), a peer MUST reject any
-     message from a delegate with `subtreeSeq < highestSeenSubtreeSeq`, and MUST
-     reject two distinct messages carrying the **same `(certID, leafIndex)`**
-     (`ErrXMSSEquivocation`). Because reusing a single WOTS+ leaf on two
-     different digests weakens that leaf, observing two distinct valid
-     signatures with identical `(certID, leafIndex)` immediately blacklists
-     `certID` for all future rounds and emits slashable/ejectable evidence
-     (`SlashableLeafReuseProof`).
-4. Verify `xmssSignature` against `SubtreeCert.xmssPubKey` at `leafIndex` over
-   the `VOTE_DIGEST` (`§7`).
-5. **Quorum**: A block proposal Lock or `BlockFooter` Commit requires valid
-   `EndorsementV2` signatures from at least `⌊2 * NumDelegates / 3⌋ + 1`
-   distinct active delegates (`17` of `24` on mainnet).
+The guard never authorizes taking a third-party endorser's principal. An
+activation affecting an independently IIP-65-guarded bucket remains forbidden
+under IIP-65; grants are not interchangeable. Other self-stake principal
+mutations have no guarded opcode in this version and remain forbidden while
+the bucket is protected. Additive deposits/compounding and deterministic
+protocol accounting remain permitted under explicit field-scoped grants.
 
-### 6. Stateless `SLH-DSA` Epoch Finality Checkpoints & Pruning
+A transfer cannot clear the candidate guard. Zero and same-owner destinations
+are rejected. Legacy unguarded transfers also reject contract and native
+protocol destinations; the protocol-address set is exactly IIP-65 §6. For this
+version guarded transfers retain that restriction too, avoiding changes to the
+existing candidate-owner account model. Transfers that clear a self-stake
+reference retain its persistent protection link. A future principal-exit
+operation requires its own specification; ownership transfer is not a
+bucket-unlock mechanism.
 
-On the last block of every epoch (`height == EpochStartHeight(epochNum + 1) - 1`,
-every `1,440` blocks post-Wake):
+**Sponsor.** The outer sender pays gas and advances only its own account nonce.
+If `sponsor` is non-empty it MUST equal that sender (`ErrUnauthorizedOperator`).
+Empty means bearer authorization. A relayer cannot change the effect, but can
+execute a copied bearer operation first and cause another sponsor to pay for a
+stale failed action. Wallets SHOULD bind a known sponsor. The current root,
+not the sponsor's owner status, authorizes the operation.
 
-1. Active delegates additionally broadcast an `EPOCH_FINALITY` vote signed
-   directly with `SLH-DSA-SHA2-192s` (`rootPubKey` or `consensusSubRootPK`) over
-   the `EPOCH_FINAL` transcript (`§7`), binding `(epochNum, height, blockHash,
-   stateRoot, nextEpochCommitteeRoot)`.
-2. The first block of `epochNum + 1` (or the terminal block's extended footer)
-   records the `EpochFinalityCheckpoint` containing `>= 17` distinct `SLH-DSA`
-   signatures (`17 × 16,224 B = 275,808 B`, or `389,376 B` for 24 signers).
-3. **Stateless security & historical pruning**: Once an `EpochFinalityCheckpoint`
-   is finalized, the entire preceding epoch is anchored directly to stateless
-   FIPS 205 `SLH-DSA-SHA2-192s` without relying on the historical secrecy of any
-   retired `XMSS` subtree. Full (non-archival) nodes MAY prune per-block
-   `EndorsementV2.xmssSignature` payloads for epochs older than
-   `FINALITY_RETENTION_EPOCHS = 720` (~30 days), retaining only block headers,
-   `certID`/`leafIndex` metadata, and the hourly stateless `EpochFinalityCheckpoint`
-   records.
+**Anchor.** Require `0 < anchorHeight <= executionHeight <= deadline`, and
+`deadline - anchorHeight <= MAX_DEADLINE_WINDOW = 100,800` blocks, using checked
+arithmetic. The canonical ancestor at `anchorHeight` MUST hash to `anchorHash`.
+At 2.5 seconds per block this is 70 hours, about 2.92 days, not 3.5 days.
+An ancestor lookup backend error is fatal; an existing non-matching hash is
+`ErrGuardMismatch`. The execution-time owner is signed as well as candidate ID.
 
-### 7. Canonical Signed Transcripts (`qconDomain`)
+#### 3.4 Shared enforcement and execution order
 
-All integers are big-endian. `bytes(x) = uint32_be(len(x)) || x`. Every
-transcript begins with the 32-byte chain-instance domain (matching the `IIP-65`
-construction with a distinct consensus domain tag):
+Guard enforcement MUST be in the shared `CandidateStateManager` and bucket /
+endorsement mutation layer, including `Upsert`, direct `PutState` paths, and
+self-stake reference changes. Handler checks alone are insufficient. The layer
+compares old and proposed values and requires a verified grant scoped to
+`(candidateID, generation, nonce, op, permitted field changes, bucket IDs)`.
+Only successful root verification issues that grant; a general bypass flag or
+caller substitution is forbidden.
+
+Once guarded, ECDSA-only `CandidateUpdate`, `CandidateTransferOwnership`,
+`CandidateActivate`, `CandidateDeactivate` (Request and Confirm),
+`SetVoterRewardOptIn`, self-stake `CandidateEndorsement` / `CandidateEndorsementOp`,
+and unguarded self-stake mutations MUST fail with `ErrCandidateGuarded`.
+Coverage includes unstake, withdrawal, transfer/consignment, restake, migration,
+changing candidate, deleting or revoking endorsements, and clearing a self-stake
+reference. Check the candidate guard after resolving the candidate/bucket and
+caller authorization, before later business preconditions. If both guard
+schemes apply, the candidate check precedes the bucket check. Unrelated voter
+bucket operations keep IIP-65 behavior. Protocol rewards, vote accounting,
+slashing and fork migrations require explicit, narrow protocol grants; no
+user-supplied action can request one.
+
+Stateless validation rejects malformed encoding, lengths, addresses, UTF-8,
+unknown ops/algorithms, unused fields, invalid deadline shape, size excess and
+insufficient intrinsic gas as invalid, non-includable actions. It does not
+verify signatures against mutable state.
+
+Execution order is fixed:
+
+1. Snapshot; load sponsor and candidate, guard, and referenced records.
+2. Check guard presence, exact generation/nonce, counter overflow, sponsor,
+   anchor and deadline, in that order (`ErrGuardMismatch` except sponsor).
+3. Check operation scope and existing business preconditions without writes:
+   profile validity; transfer destination; activation bucket; deactivation
+   phase; opt-in state; sub-root floor; certificate window; new-root uniqueness;
+   routing eligibility, respectively for ops 1–9.
+4. Reconstruct CAND_CALL with the execution-time owner; verify the current-root
+   signature, then incoming-root acceptance, then sub-root acceptance, then
+   certificate signature, whichever the op requires (`ErrGuardSignature`).
+5. Issue the scoped grant, apply existing handler effects, update the guard and
+   nonce, emit success logs, and settle the sponsor exactly once.
+
+Deterministic failures revert the snapshot, emit no success logs, and produce a
+failed receipt charging gas and advancing the sponsor account nonce once; the
+guard nonce stays unchanged. Storage/backend errors, corrupt stored encoding,
+failed revert, or failed settlement are fatal block-processing errors, never
+failed receipts. Backend classification takes precedence over legacy
+`ReceiptError` wrappers. `ErrStateNotExist` retains its deterministic meaning.
+Use IIP-65 `ErrGuardMismatch`, `ErrGuardSignature`, `ErrGuardScope`, and existing
+candidate/bucket/authorization statuses where applicable. New
+`ErrCandidateGuarded`, `ErrCandidateNotGuarded`, and
+`ErrDuplicateCandidatePQKey` status numbers and ActionCore oneof tags MUST be
+allocated append-only in the integration release; none is claimed as assigned
+by this draft. Missing guards use `ErrCandidateNotGuarded`.
+
+#### 3.5 IIP-59 contract boundary
+
+`DelegateProfileContract` and `AutoDepositRegister` are external EVM storage
+surfaces. A native staking handler cannot intercept all of their writes.
+When `rewardRoutingLocked == true`, direct ECDSA-only payout-routing changes
+for the protected candidate/account MUST fail with `ErrCandidateGuarded`;
+internal calls, alternate entry points and privileged contract writes MUST NOT
+bypass the policy. For an EVM invocation this is an execution revert carrying
+the guard error, not permission to overwrite the routing and fail afterwards.
+
+The integration MUST gate writes to the protected logical routing at the EVM
+state-adapter boundary as well as the candidate mutation layer, with an
+unforgeable scoped grant for op 9. Consensus reward readers MUST use the frozen
+candidate-ID routing record once locked, including direct-slot AutoDeposit
+readers and epoch profile snapshots. This also prevents an address-transfer
+alias from changing the effective route. A contract call may neither unlock
+the record nor switch readers back to the legacy route. The guarded native
+record is authoritative; op 9 need not impersonate an EVM `msg.sender`.
+
+At binding, resolve the deployed contract's effective destination, commission
+and positive bucket target using its current IIP-59 semantics. There are
+separate block and epoch commission rates: each is `10000 - voterPortion` for
+a configured profile. If the existing reader applies its unconfigured fallback,
+freeze both effective rates at 10000 (all to delegate), not at zero. Persist these
+values and protect the associated routing account until it is no longer an
+input to any guarded candidate's payouts. On ownership transfer, the frozen
+routing does not change. Shared routing accounts MUST NOT cause one candidate's
+grant to authorize another candidate's changes. The deployment addresses,
+bytecode hashes, affected selectors/storage slots and native-to-contract
+commission conversion MUST be pinned in the integration release and tested
+against deployed bytecode. Until this boundary is implemented, Stage A cannot
+claim locked IIP-59 routing and MUST NOT activate this version.
+
+#### 3.6 Web3 envelope
+
+The following Solidity signatures use standard ABI encoding at the native
+staking address. The first six arguments of every guarded method are
+`candidateID, generation, nonce, deadline, anchorHeight, anchorHash`; the last
+two are `sponsor, sig`. Intervening arguments follow the protobuf field order
+in the operation table, with `blsPop` immediately after `blsPubKey` for UPDATE_PROFILE, and a new root flattened as
+`rootAlgID, rootPubKey, acceptSig`. BIND arguments follow its protobuf order.
+The routing `bytes` argument is canonical `RewardRouting` protobuf; the publish
+`bytes` argument is the fixed certificate. Profile empty addresses and sponsor
+zero address decode to absent fields; required candidate/destination addresses
+cannot be zero. An absent new root is all three flattened fields empty/zero.
+Reject other non-canonical ABI forms by exact decode/re-encode comparison.
+The envelope decodes to the same action, transcripts and gas as the native form.
+
+| Solidity signature | Keccak-256 selector |
+|---|---|
+| `bindCandidateGuard(address,uint32,bytes,bytes,uint32,bytes,bytes,bool)` | `0x2efcca59` |
+| `guardedCandidateUpdate(address,uint64,uint64,uint64,uint64,bytes32,string,address,address,bytes,bytes,address,bytes)` | `0x324e6ee1` |
+| `guardedCandidateTransfer(address,uint64,uint64,uint64,uint64,bytes32,address,uint32,bytes,bytes,address,bytes)` | `0xef68af56` |
+| `guardedCandidateActivate(address,uint64,uint64,uint64,uint64,bytes32,uint64,address,bytes)` | `0x9d0140c4` |
+| `guardedCandidateDeactivate(address,uint64,uint64,uint64,uint64,bytes32,uint32,address,bytes)` | `0x17d75903` |
+| `guardedCandidateOptIn(address,uint64,uint64,uint64,uint64,bytes32,address,bytes)` | `0x3ee0e55f` |
+| `guardedCandidateSubRoot(address,uint64,uint64,uint64,uint64,bytes32,uint32,bytes,bytes,uint64,address,bytes)` | `0x475fe35a` |
+| `guardedCandidatePublish(address,uint64,uint64,uint64,uint64,bytes32,bytes,address,bytes)` | `0xa1558616` |
+| `guardedCandidateRotate(address,uint64,uint64,uint64,uint64,bytes32,uint32,bytes,bytes,address,bytes)` | `0x7ed287c7` |
+| `guardedCandidateRouting(address,uint64,uint64,uint64,uint64,bytes32,bytes,address,bytes)` | `0x94ee8507` |
+
+### 4. Subtree certificates and signer lifecycle
+
+#### 4.1 Fixed certificate and authority
 
 ```
-qconDomain = SHA-256("IoTeX-PQ-Consensus-Domain-v1" || uint32_be(chainID) || genesisHash(32))
+SubtreeCert = uint8(version = 1) || uint8(signerRole)
+            || uint32(subtreeAlgID = 0x30) || candidateID(20)
+            || uint64(generation) || uint64(subtreeSeq)
+            || uint64(startEpoch) || uint64(endEpoch)
+            || xmssPubKey(52) || slhSignature(16224)
+certID      = SHA-256(SubtreeCert)
 ```
 
-| Network | `chainID` | `genesisHash` | `qconDomain` |
+The fixed size is 16,334 bytes. `signerRole = 0x01` selects the cold root;
+`0x02` selects the non-empty consensus sub-root. The signature covers
+SUBTREE_CERT (§7), excluding itself. Root-signed certificates remain an
+emergency fallback, but do not waive the committee sub-root PoP requirement.
+
+Require `subtreeSeq > 0`, `subtreeSeq >= minSubtreeSeqFloor`, and
+`startEpoch <= endEpoch`, with `endEpoch - startEpoch + 1 <= 8`.
+A new certificate's sequence MUST exceed the consensus cursor's highest
+sequence; the same known certificate is idempotent, while the same sequence
+with a different ID is rejected. Sequence numbers never reset across root
+changes. Registration is allowed for the current or next epoch start only.
+Pre-registration does not advance the consensus cursor: it records the public
+certificate separately. For registered certificates with a sequence above the
+cursor, reject a different certificate with the same candidate/sequence by
+checking the registry as well. The highest registered sequence is a restart
+reservation floor, not a reason to reject the still-active earlier tree.
+Only finalized commits advance `ConsensusCursor`.
+
+Verify the issuer against the guard in the parent state of the block being
+validated. Root/sub-root changes become effective for new consensus messages
+at the next height after the action commits. The current block's witnesses
+use its parent state, so rotating a key inside a block cannot invalidate that
+block's own quorum. A root or sub-root rotation invalidates older-generation
+certificates for future heights, even if their original window has not ended.
+Historical blocks still use their own parent state. Cached verification MUST
+include generation, signer role, key and revocation floor; a cache hit cannot
+skip these checks.
+
+Certificates travel on gossip ahead of use. A proposal MUST supply each
+certificate not already in ancestor state that is necessary to verify its
+mint/proposal/lock witnesses. A committed footer MUST retain all certificates
+needed for its mint and commit witnesses that are absent from ancestor state.
+Sort inline certificates by `(candidateID, certID)`, reject duplicates and
+unreferenced entries. Packet-local caches cannot substitute for these syncing
+requirements. Publication via op 7 can avoid inline transmission.
+
+#### 4.2 Volatile-only signing and `WithStartupAbstention`
+
+XMSS private material and authentication-path state MUST remain in locked,
+non-dumpable volatile memory. `SK_SEED || SK_PRF` is 48 bytes; adding public
+`SEED` makes 72 bytes of seed material. No private seed or recoverable leaf
+counter may be written to disk, swap, a core dump, hibernation image, or backup.
+Generate each tree from fresh OS CSPRNG entropy; timer jitter or a VM generation
+ID is not an entropy substitute. Public certificates may persist.
+
+Atomically reserve a leaf before signing. A crash or failed signing attempt
+burns the leaf. Retransmission reuses the exact previously signed message and
+signature, never signs different bytes with that leaf. At `leafIndex == 60,000`
+start background generation/certification of a standby tree. Continue using
+the current tree until the standby is valid; switch before exhaustion. If none
+is available at exhaustion, abstain. Pre-generation must also begin early
+enough for certificate expiry, irrespective of the leaf count.
+
+On restart, discard the entire old tree, synchronize finalized state and public
+certificate observations, and select a strictly higher sequence. A durable
+public sequence reservation or serialized HSM issuance is permitted; persisted
+XMSS private state is not. A wall-clock timestamp alone cannot prove monotonicity.
+Conflicting reservations require a new sequence and certificate. A pre-signed
+public certificate without its corresponding still-live RAM private tree is
+not a restart recovery mechanism.
+
+Tree rotation prevents cryptographic WOTS+ leaf reuse. It does not prevent BFT
+double-voting with two different trees. Preserve `WithStartupAbstention` and
+`rolldposctx.go`'s `startupAbstention` whenever `eManagerDB` (BoltDB) signing state
+is absent or stale: establish `abstainHeight` and
+`abstainRound = roundNum + _abstainRounds`, and obey the existing round/lock
+signing-state rules before resuming. This applies to minting, proposing and
+voting; a new certificate never resets a consensus signing decision. Persistent
+public signing decisions are allowed and distinct from XMSS leaf state.
+
+Live-memory snapshots, active-active clones and restoring signer RAM are
+forbidden. Detect VM-generation changes before signing where supported; retire
+all trees and re-enter startup synchronization/abstention on change. Without
+reliable clone detection, deployment MUST prevent cloning operationally.
+Neither RAM-only storage nor VMGENID alone guarantees safety against an
+undetected live clone.
+
+### 5. Headers, proposals, votes, and finalization
+
+#### 5.1 Wire layout and distinct signing roles
+
+```
+EndorsementV2 = candidateID(20) || certID(32) || uint64(subtreeSeq)
+              || uint32(leafIndex) || uint64(timestampNano)
+              || xmssSignature(1636)
+HeaderSigV2   = certID(32) || uint64(subtreeSeq) || uint32(leafIndex)
+              || uint64(timestampNano) || xmssSignature(1636)
+```
+
+These fixed sizes are 1,708 and 1,688 bytes, respectively. `HeaderSigV2`'s
+candidate ID comes from `BlockHeader.ProducerPubkey`; it is not omitted from
+identity resolution. Inline certificates are separate footer/proposal fields,
+not part of these fixed sizes. New protobuf container fields are append-only;
+field-number allocations are a release gate (§11).
+
+| `msgKind` | Signer and `documentHash` |
+|---|---|
+| `0x10 HEADER_MINT` | Original minting proposer; `B.HashHeaderCore()` (32-byte BLAKE2b-256). Signed once. |
+| `0x11 ROUND_PROPOSAL` | Designated proposer for `(height, round)`; `SHA-256(B.HashBlock()(32) || polDigest(32))`. |
+| `0x00 PROPOSAL_VOTE` | Committee member; `B.HashBlock()(32)` directly. |
+| `0x01 LOCK_VOTE` | Committee member; `B.HashBlock()(32)` directly. |
+| `0x02 COMMIT_VOTE` | Committee member; `B.HashBlock()(32)` directly. |
+
+For HEADER_MINT, `height` is the core height, `timestampNano` equals the core
+mint timestamp, and `round` is the mint round derived from that timestamp by
+the existing `RoundInfo` schedule. Verification checks the designated proposer
+for that mint round, not the proposer of a later re-proposal. Other message
+timestamps use the existing deterministic round-window checks; unknown kinds,
+non-representable timestamps and round overflow are invalid.
+
+In Stage B, `BlockHeader.ProducerPubkey` and `.Signature` retain the legacy
+65-byte secp256k1 public key and signature. The PQ HEADER_MINT endorsement
+travels in `BlockProposal` and `BlockFooter`. Its candidate ID MUST map to the
+same original operator in the epoch snapshot. Both signatures must verify.
+
+In Stage C, `BlockHeader.ProducerPubkey` contains `candidateID(20)` and
+`.Signature` contains `HeaderSigV2`. Dispatch by fork height and exact length;
+20-byte identity is distinct from a 65-byte secp256k1 public key. Reject
+classical and mixed forms at this height. Preserve the raw header fields for
+serialization/hashing rather than converting the ID into a crypto public key.
+`Header.PublicKey()` returns nil, and all callers must handle that path.
+
+`BlockCtx.Producer` resolves the header's candidate ID through the epoch
+committee snapshot: EVM COINBASE is `candidate.Reward` if
+`RewardAddressUpdated`, otherwise `candidate.Operator`. This is a new IIP-66
+resolution rule, not the current `CandidateRewardAddress` helper (whose legacy
+fallback is Owner). Rewarding block-reward attribution and slasher productivity
+use `candidateID`; payout resolution separately retains IIP-59 routing rules.
+The later round proposer never replaces the mint producer. Indexers, APIs,
+block validation, EVM context, rewards and productivity MUST stop assuming that
+`PublicKey().Address()` exists for every header.
+
+**Proof of lock.** If delegate A mints block X in round r0, a later delegate B
+may re-propose the exact block X in r1. It MUST preserve all header and body
+bytes, the mint signature and `B.HashBlock()` so r0 lock evidence remains valid.
+Only the outer ROUND_PROPOSAL endorsement changes. This is the path implemented
+by `ProofOfLock` and `round.Block(HashOfBlockInLock())` in `rolldposctx.go`.
+
+For a fresh mint, `polDigest = 0^32` and the proof is empty. For a locked
+re-proposal, validate the proof first using the existing proof-of-lock quorum
+semantics: a single-round PROPOSAL quorum, possibly complemented by COMMIT
+votes, or a COMMIT quorum; LOCK votes alone are not a transferable proof.
+All refer to X, and the proof round precedes the new proposal round except the
+already-decided COMMIT case. Count distinct candidates, never signatures.
+Then encode:
+
+```
+polDigest = SHA-256(uint32(tupleCount)
+          || concat_sorted(candidateID(20) || certID(32) || uint32(leafIndex)))
+```
+
+Sort lexicographically by raw tuple bytes; reject duplicate tuples and multiple
+entries for a candidate. Each tuple names its supplied, fully verified vote,
+including its height, round and kind. The proof accompanies the proposal; the
+digest is not a substitute for verifying it. This fixed encoding never uses
+legacy proposal/vote protobuf hashes.
+
+#### 5.2 Verification, cursors and slashable evidence
+
+Check lengths, kind, height/round, epoch membership, designated proposer where
+applicable, certificate availability, generation/floor/window, mirrored sequence,
+and leaf index before XMSS verification. Verify over VOTE_MSG (§7), not a legacy
+vote hash. Stage B additionally verifies the corresponding classical message
+and identity. Quorums require `floor(2*N/3)+1` distinct active candidate IDs:
+17 for a 24-member committee.
+
+For newly finalized COMMIT endorsements, a candidate's cursor must advance:
+a higher sequence, or the same certificate/sequence with a strictly greater
+leaf index. Process each candidate once. Header mint and historical lock
+witnesses are validated at their signing context and are NOT compared against
+a later commit leaf cursor. A re-proposal must not be rejected just because
+its original mint or proof uses older leaves. Gossip's highest-seen sequence
+is a local admission hint, never a consensus validity rule for historical
+proofs. Unknown same-sequence certificates cannot supersede known ones.
+
+`SlashableLeafReuseProof` contains a certificate and two complete, valid,
+distinct VOTE_MSG payloads and signatures with the same `(certID, leafIndex)`.
+Identical retransmissions are not evidence. On verified evidence, immediately
+blacklist that certID locally and invoke the slash/probation evidence hook.
+`SlashableDoubleVoteProof` contains two valid signatures for the same
+`candidateID, height, round, msgKind`, but different `documentHash` values,
+even across different certIDs or generations. Both issuers must have been valid
+in the respective signing contexts; include certificates and historical state
+proofs as needed. Startup abstention is mandatory even when neither proof has
+yet been observed.
+
+Gossip timing MUST NOT mutate consensus state or retroactively invalidate
+finalized blocks. A consensus blacklist/slash requires evidence finalized by
+a deterministic protocol transition; its penalty and evidence serialization
+must be supplied by the activation release. Local blacklisting prevents further
+live use, not historical replay. No unsupported automatic economic penalty is
+implied by the current slasher implementation.
+
+**Footer state commitment.** Footer bytes are not hashed by `HashBlock()`.
+Checkpoint selection and mint/proof inline-certificate registry writes that affect
+staking state MUST therefore be part of the proposed pre-execution input, applied before
+computing the existing `DeltaStateDigest`. Validators reproduce these writes
+when validating the core. They MUST NOT add or replace a checkpoint after the
+block is locked. Final COMMIT signatures and cursors depend on the block hash
+and cannot be included in that same digest without a cycle. Their cursor
+updates and any additional certificates first introduced by those commits are
+applied deterministically as parent-finalization inputs when
+executing the next block; its state digest commits to them. Alternate valid
+footer quorums cannot be silently substituted for a parent whose successor
+already commits to its cursor effects. Finalization inputs are retained for
+replay and covered by the checkpointed history. Fork-specific tests MUST cover
+both storage backends and avoid using post-commit arrival order as state input.
+
+### 6. Epoch finality checkpoints and pruning
+
+Let `H_e = EpochStartHeight(e+1) - 1`. Commit H_e through normal XMSS BFT first.
+Only afterwards do epoch e delegates broadcast EPOCH_FINAL signed by the
+PoP-verified consensus sub-root frozen in epoch e's committee snapshot. Cold
+roots do not substitute for these checkpoint signatures. Later key rotations
+must not change the historical checkpoint verification key. Nodes MUST preserve
+the ability to finish the outgoing epoch checkpoint before retiring its key.
+
+This adds zero SLH-DSA work to H_e's 450 ms CommitTTL or the PutPollResult path
+at H_e+1. Obtain the next epoch committee root from the finalized H_e+1 poll
+result before signing. Starting at H_e+2, the first proposer holding at least
+17 valid distinct signatures MUST include the checkpoint in its proposed
+`BlockFooter`. Peers MUST relay a completed quorum promptly. Availability is a
+proposer duty, not a validity test based on what an individual verifier happened
+to receive. Stage C block proposals in epoch e+2 are invalid unless epoch e's
+checkpoint was finalized in an ancestor block. This deterministic backstop bounds
+delay; lack of a checkpoint halts progress rather than relaxing finality.
+
+```
+EpochFinalityCheckpoint = uint64(epochNum) || uint64(terminalHeight)
+                       || terminalBlockHash(32) || stateRoot(32)
+                       || nextEpochCommitteeRoot(32) || uint32(signerCount)
+                       || concat_sorted(candidateID(20) || uint64(generation)
+                                        || slhSignature(16224))
+```
+
+Require the exact terminal height/hash, the authenticated global state root
+obtained by executing that terminal block (not `Header.DeltaStateDigest`), and
+the next committee from H_e+1. The integration MUST expose and independently
+verify that state root on both backends. The next committee root is
+`SHA-256(uint32(count) || concat(entries))`, where entries follow the canonical
+poll/proposer order and each is
+`candidateID(20) || operator(20) || reward(20) || bool(RewardAddressUpdated)
+|| uint64(generation) || uint32(subRootAlgID) || bytes(consensusSubRootPK)`.
+That order commits to scheduling as well as membership.
+
+Signers are sorted by candidate ID, with one entry per candidate, and count
+between 17 and 24. There can be different valid quorum subsets; canonical means
+unique encoding of the selected set, not a globally unique signature set.
+The first on-chain checkpoint for e is final; subsequent checkpoints for e are
+invalid. Persist it under `_epochCheckpoint` atomically with its containing
+block using §5.2. Do not wait for all delegates or a lexicographically preferred
+quorum. Incoming checkpoints consume bounded footer verification resources (§9).
+At most one checkpoint may be introduced per block, oldest outstanding epoch
+first, and it MUST be included before minting/signing that block.
+
+Until e's checkpoint is finalized on-chain, nodes MUST NOT prune XMSS witnesses
+for e. Once finalized, non-archival nodes MAY prune witnesses for e only when
+at least `FINALITY_RETENTION_EPOCHS = 720` later epochs have completed. Retain
+headers/core data, original block hashes, signer/certificate/index/timestamp
+metadata, committee/key history, checkpoints, certificates, state commitments
+and proofs needed to authenticate checkpointed history. Pruning also removes
+old header XMSS signature bytes; because these participate in the block hash,
+a pruned header is an explicitly marked compact record, not a complete header
+that can be reserialized and rehashed. APIs MUST distinguish them. Archival
+nodes retain originals for full replay. Pruned bootstrap needs a trusted or
+independently authenticated checkpoint and state commitment; this IIP does not
+make missing historical signatures independently verifiable.
+
+### 7. Signed transcripts
+
+FIPS 205 adds `0x00 || uint8(len(ctx)) || ctx` for pure signing. Each transcript
+has its own ASCII context. No further message tag is included. A deployed
+layout change requires a new context version; draft layouts were never deployed.
+
+| FIPS 205 context | Exact length |
+|---|---|
+| `IoTeX-PQ-Cand-Accept-v1` | 23 B |
+| `IoTeX-PQ-Cand-Call-v1` | 21 B |
+| `IoTeX-PQ-Cand-SubRoot-v1` | 24 B |
+| `IoTeX-PQ-Subtree-Cert-v1` | 24 B |
+| `IoTeX-PQ-Epoch-Final-v1` | 23 B |
+| `IoTeX-PQ-Peer-Cert-v1` | 21 B |
+
+CAND_ACCEPT, CAND_CALL, SUBROOT_ACCEPT, SUBTREE_CERT, EPOCH_FINAL, and PEER_CERT
+use the corresponding context in table order. The chain domain is:
+
+```
+qconDomain = SHA-256("IoTeX-PQ-Consensus-Domain-v1"
+                  || uint32(chainID) || genesisHash(32))
+```
+
+Use native `BlockchainCtx.ChainID`, not the EVM network ID. `genesisHash` is
+`block.GenesisHash()` / `genesis.Genesis.Hash()`, as in IIP-65 §7. Hardfork
+heights do not change it. A divergent chain sharing this genesis must change
+its native chain ID to obtain replay separation.
+
+| Network | chainID | genesisHash | qconDomain |
 |---|---|---|---|
 | Mainnet | 1 | `b337983730981c2d50f114eed5da9dd20b83c8c5e130beefdb3001dc858cfe8b` | `4b70545d6d93cab4cb3eddcf511f892e38b45c5cf72cca9ab0b3bc1a73cbd154` |
 | Testnet | 2 | `5e31a9f95ca4de82bd6f5ed9b465c6474bba27f1c5d31747393a555ce1f41607` | `7130591019bb75ee91c56664fe9716836fd6474f90f0315f25e8f4e9ccc45090` |
 
-#### 7.1 `SLH-DSA` (`0x12`) transcripts and FIPS 205 contexts
-
-Signed directly with pure external `slh_sign(M, ctx, SK)` (no pre-hashing):
-
-| Transcript | Signed By | FIPS 205 `ctx` (ASCII) |
-|---|---|---|
-| `CAND_ACCEPT` | incoming `rootPubKey` | `IoTeX-PQ-Cand-Accept-v1` (23 B) |
-| `CAND_CALL` | current `rootPubKey` | `IoTeX-PQ-Cand-Call-v1` (21 B) |
-| `SUBTREE_CERT` | `rootPubKey` or `consensusSubRootPK` | `IoTeX-PQ-Subtree-Cert-v1` (24 B) |
-| `EPOCH_FINAL` | `rootPubKey` or `consensusSubRootPK` | `IoTeX-PQ-Epoch-Final-v1` (23 B) |
-| `PEER_CERT` | `rootPubKey`, `consensusSubRootPK`, or sentry `SLH-DSA` key | `IoTeX-PQ-Peer-Cert-v1` (21 B) |
-
 ```
-CAND_ACCEPT  = qconDomain(32) || candidateOwner(20) || uint64 generation
-             || uint32 rootAlgID || bytes(rootPubKey)
-             || bytes(consensusSubRootPK) || bool rewardRoutingLocked
-             || uint64 anchorHeight || anchorHash(32) || uint64 deadline
+CAND_CALL = qconDomain(32) || candidateID(20) || owner(20)
+          || uint64(generation) || uint64(nonce) || uint64(deadline)
+          || uint64(anchorHeight) || anchorHash(32) || uint32(op)
+          || bytes(opPayload) || bytes(sponsor)
 
-CAND_CALL    = qconDomain(32) || candidateOwner(20) || uint64 generation
-             || uint64 nonce || uint64 deadline
-             || uint64 anchorHeight || anchorHash(32)
-             || uint32 op || bytes(opPayload)
+CAND_ACCEPT = qconDomain(32) || candidateID(20) || uint64(newGeneration)
+            || resultingOwner(20) || uint32(rootAlgID) || bytes(rootPubKey)
+            || callHash(64)
 
-SUBTREE_CERT = qconDomain(32) || uint8 version || uint8 signerRole
-             || uint32 subtreeAlgID || candidateOwner(20)
-             || uint64 generation || uint64 subtreeSeq
-             || uint64 startEpoch || uint64 endEpoch || xmssPubKey(52)
+SUBROOT_ACCEPT = qconDomain(32) || candidateID(20) || uint64(targetGeneration)
+               || uint32(subRootAlgID) || bytes(consensusSubRootPK)
+               || callHash(64)
 
-EPOCH_FINAL  = qconDomain(32) || uint64 epochNum || uint64 terminalHeight
-             || terminalBlockHash(32) || stateRoot(32)
-             || nextEpochCommitteeRoot(32)
+SUBTREE_CERT = qconDomain(32) || uint8(version) || uint8(signerRole)
+             || uint32(subtreeAlgID) || candidateID(20) || uint64(generation)
+             || uint64(subtreeSeq) || uint64(startEpoch) || uint64(endEpoch)
+             || xmssPubKey(52)
 
-PEER_CERT    = qconDomain(32) || candidateOwner(20) || uint8 nodeRole
-             || tlsEphemeralSPKIHash(32) || uint64 notBeforeUnix
-             || uint64 notAfterUnix
+EPOCH_FINAL = qconDomain(32) || uint64(epochNum) || uint64(terminalHeight)
+            || terminalBlockHash(32) || stateRoot(32) || nextEpochCommitteeRoot(32)
+
+PEER_CERT = qconDomain(32) || candidateID(20) || uint64(generation)
+          || uint8(nodeRole) || tlsEphemeralSPKIHash(32)
+          || uint64(notBeforeUnix) || uint64(notAfterUnix)
+
+VOTE_MSG = qconDomain(32) || certID(32) || uint64(height) || uint32(round)
+         || uint8(msgKind) || uint64(timestampNano) || documentHash(32)
 ```
 
-#### 7.2 `XMSS-SHA2_16_192` (`0x30`) consensus message transcript
+`owner` is execution-time Candidate.Owner. CAND_ACCEPT is signed by the
+incoming cold root. On BIND, `newGeneration = 1`, resulting owner is the current
+owner and callHash is `0^64`. On ROTATE_ROOT or TRANSFER_OWNERSHIP with a new
+root, `newGeneration = generation+1` and `callHash = SHA-512(CAND_CALL)`;
+resulting owner is respectively current owner or newOwner. SUBROOT_ACCEPT uses
+`0^64` on BIND and `SHA-512(CAND_CALL)` on SET_CONSENSUS_SUBROOT, with the
+resulting generation. No acceptance transcript includes its own signature.
 
-Signed via NIST SP 800-208 `XMSS_sign` (which internally applies randomized
-`H_msg` with per-leaf `r(24)` and `SEED(24)`):
+The following exact opPayload encodings use §2 primitives, not protobuf:
+
+| Op | opPayload |
+|---|---|
+| 1 | `bytes(name) || bytes(operatorAddress) || bytes(rewardAddress) || bytes(blsPubKey) || bytes(blsPop)` |
+| 2 | `newOwner(20) || bool(hasNewRoot) || [uint32(rootAlgID) || bytes(rootPubKey)]` (brackets iff present) |
+| 3 | `uint64(selfStakeBucketIndex)` |
+| 4 | `uint32(deactivateOp)` |
+| 5 | empty |
+| 6 | `uint32(subRootAlgID) || bytes(consensusSubRootPK) || uint64(minSubtreeSeqFloor)` |
+| 7 | `bytes(subtreeCert)` (includes the already-issued certificate signature) |
+| 8 | `uint32(rootAlgID) || bytes(rootPubKey)` |
+| 9 | `rewardAddress(20) || uint32(blockCommissionBps) || uint32(epochCommissionBps) || bool(autoDeposit) || uint64(autoDepositBucketIndex)` |
+
+Incoming-root and sub-root acceptance signatures are excluded from opPayload,
+so hashing the complete CAND_CALL has no circular dependency. The accepted keys,
+operation, replay counters, anchor, destination and sponsor are all committed.
+XMSS signs VOTE_MSG directly using the standardized randomized H_msg internals;
+there is no FIPS context parameter for XMSS. The certID binds candidate identity,
+generation, subtree sequence and key; verify those bindings explicitly.
+
+### 8. Validator P2P authentication and transport
+
+At QConDualHeight, consensus validator/sentry connections MUST negotiate
+TLS 1.3 / QUIC with X25519MLKEM768 and disallow a classical-only Noise fallback
+on those channels. Enabling a Go default is not evidence that a libp2p transport
+actually negotiates it; integration tests MUST inspect the negotiated group
+and reject downgrade attempts. Hybrid KEM is a transport confidentiality layer,
+not an assumption of the consensus signature scheme. Optional rotating
+256-bit PSKs on private validator/sentry tunnels provide another confidentiality
+layer.
+
+A PEER_CERT is signed by the candidate's active consensus sub-root and binds
+the ephemeral TLS SPKI digest to candidate ID and current generation. Node roles
+are `0 = validator`, `1 = sentry`; sentries receive a certificate from the
+candidate sub-root rather than claiming independent committee membership.
+Require `notBeforeUnix <= now <= notAfterUnix` and a validity interval no longer
+than 86,400 seconds. Wall-clock validity is connection policy only, never block
+validity. Bind proof of possession of the ephemeral key to the live TLS session;
+a certificate copied to another session is insufficient. Reject a stale
+generation and renew/re-authenticate connections on revocation. Legacy libp2p
+PeerID possession alone does not authorize a consensus peer.
+
+Before expensive verification, enforce authenticated peer quotas, bounded
+message sizes, valid committee membership, and certificate cache limits.
+Rate limits on announcements are relay policy and MUST allow recovery requests;
+they cannot make block validity depend on arrival order or prevent historical
+certificate fetching. The release must test full nodes, sentries and relays as
+well as the direct validator mesh.
+
+### 9. Parameters, gas, and resource accounting
+
+| Parameter | ParamsV1 |
+|---|---|
+| `G_BASE` | 10,000 |
+| `G_BYTE` | 100 per byte |
+| `G_SLH_VERIFY` | 150,000 per required SLH verification, subject to pre-activation full-handler calibration |
+| `MAX_QCAND_SIZE` | 65,536 bytes |
+| `MAX_QCAND_VERIFICATIONS_PER_BLOCK` | 32 action verifications |
+| `MAX_INLINE_CERTS_PER_BLOCK` | 24 distinct new certificates |
+| `MAX_CHECKPOINTS_PER_BLOCK` | 1, with at most 24 signatures |
+| `MAX_SUBTREE_EPOCHS` | 8 |
+| `FINALITY_RETENTION_EPOCHS` | 720 |
+| `MAX_DEADLINE_WINDOW` | 100,800 blocks |
+
+`gas = G_BASE + G_BYTE * size + k * G_SLH_VERIFY`. `size` is the exact length
+of the canonical protobuf action, including all signatures and nested messages,
+excluding the ActionCore/envelope and ABI wrapper. Canonical encoding (§2)
+makes this independent of encoder choice. Each scalar costs its minimal tag
+varint plus its minimal value varint, and each present length-delimited field
+costs tag varint plus length varint plus content; omit defaults. Check size and
+arithmetic overflow before verification.
+
+`k` is determined structurally: BIND has one root verification and one more if
+a sub-root is present; ordinary guarded ops have one; transfer with a new root,
+rotation, non-empty sub-root installation and certificate publication each have
+two. Charge these costs even for failed signatures or early deterministic
+failures. Count the structural `k` for every included action, successful or not,
+against MAX_QCAND_VERIFICATIONS_PER_BLOCK. Exceeding it invalidates the block;
+this explicit bound is additional to gas and intentionally differs from IIP-65's
+latest gas-only limit. Inline certificates and checkpoints have separate bounds
+above; cache hits do not discount consensus resource accounting. Combined worst
+case is 80 SLH verifications per block across these three categories. P2P
+processing additionally needs independent rate limiting.
+
+Calibration MUST follow IIP-65 §8: full handler timing including decoding,
+state reads, transcript reconstruction, all required verifications and writes,
+on native amd64 with and without SHA extensions and native arm64. Publish
+hardware, compiler, library, samples and tails; calibrate before assigning fork
+heights and reconsider gas whenever the block gas limit changes. Mempools SHOULD
+preverify after cheap sender balance/nonce checks and discard stale copies;
+this does not remove includable failed-signature actions from consensus.
+
+**Exact accounting.** The following tables are independently computed by
+`verify_iip66.py` (outside this repository). They count fixed witness payloads,
+not protobuf containers, transaction bodies, database indices, classical Stage B
+witnesses, P2P proposal/lock traffic, or repeated certificate introductions.
+A year means 365 days at 2.5-second blocks; an epoch is 1,440 blocks. There is
+one mint signature per block in addition to its commit signers.
+
+| Quantity | Exact value |
+|---|---|
+| XMSS public key | 52 |
+| XMSS signature | 1,636 |
+| SubtreeCert | 16,334 |
+| EndorsementV2 | 1,708 |
+| HeaderSigV2 | 1,688 |
+| Blocks per day | 34,560 |
+| Blocks per year | 12,614,400 |
+| Epochs per year | 8,760 |
+| WOTS+ F steps per leaf | 765 |
+| WOTS+ F steps per tree | 50,135,040 |
+| L-tree hashes per tree | 3,276,800 |
+| Merkle internal hashes per tree | 65,535 |
+| Baseline certificates per year (bytes) | 429,257,520 |
+| Block witnesses, 17 signers (bytes) | 30,724 |
+| Checkpoint signatures, 17 signers (bytes) | 275,808 |
+| Checkpoint record, 17 signers (bytes) | 276,400 |
+| Annual checkpoints, 17 signers (bytes) | 2,421,264,000 |
+| Annual unpruned witnesses, 17 signers (bytes) | 390,415,347,120 |
+| First-year pruned witnesses, 17 signers (bytes) | 49,478,182,320 |
+| Block witnesses, 24 signers (bytes) | 42,680 |
+| Checkpoint signatures, 24 signers (bytes) | 389,376 |
+| Checkpoint record, 24 signers (bytes) | 390,164 |
+| Annual checkpoints, 24 signers (bytes) | 3,417,836,640 |
+| Annual unpruned witnesses, 24 signers (bytes) | 542,229,686,160 |
+| First-year pruned witnesses, 24 signers (bytes) | 68,705,846,160 |
+
+Annual unpruned witnesses include commit envelopes, HeaderSigV2, full checkpoint
+records and baseline certificates. Baseline certificates assume all 24 delegates
+rotate every eight epochs with no restarts: `24 * (8760/8) * 16334` bytes/year.
+This is not the Draft 1 estimate of a few certificates for the whole committee.
+
+First-year pruned witnesses retain all envelope metadata, one year of
+checkpoints and certificates, and a rolling 30-day window of commit **and header**
+XMSS signatures. For k commit signers, the formula is:
 
 ```
-VOTE_MSG = qconDomain(32) || certID(32) || uint64 height || uint32 round
-         || uint8 msgKind          // 0x00=PROPOSAL_VOTE, 0x01=LOCK_VOTE, 0x02=COMMIT_VOTE, 0x10=BLOCK_PROPOSAL
-         || uint64 timestampNano
-         || documentHash(32)       // blockHash for votes; BlockProposal.Hash() for proposals
+blocksYear = 365 * 86400 / 2.5
+blocksWindow = 30 * 86400 / 2.5
+metadataPerBlock = k * (1708 - 1636) + (1688 - 1636)
+unpruned = blocksYear * (k * 1708 + 1688) + annualCheckpoints + annualCerts
+pruned = blocksYear * metadataPerBlock + blocksWindow * (k+1) * 1636
+       + annualCheckpoints + annualCerts
 ```
 
-### 8. Validator P2P Mesh Authentication & Post-Quantum Transport
+This is first-year retained witness storage, not a constant annual growth rate
+or a complete node database estimate. Metadata and checkpoints continue growing;
+restart traffic and retention delays increase storage. Pure-stage steady-state
+witnesses with all 24 commit signers exceed 40 decimal KB once the header is
+included.
 
-Consensus security requires that an attacker with a CRQC cannot impersonate
-validator `PeerID`s (Eclipse/MITM) or decrypt recorded validator-to-sentry BFT
-streams:
+**XMSS work and performance.** Exact WOTS+ parameters are given in §2. Each
+leaf requires 51 chains of 15 F steps (765), secret-element generation, and
+50 L-tree hashes. The full tree additionally requires 65,535 Merkle internal
+hashes. Counting only `65536 * 51` omits the Winternitz factor and L-tree.
+A common rough engineering budget is about 1,000+ SHA-256 calls per leaf and
+about `6.7 × 10^7–1.1 × 10^8` compressions per tree. These are estimates, not
+exact NIST compression counts: F/H expand into domain-separated hashes and
+PRFs, and prefix/midstate caching changes actual compression work substantially.
+The exact algorithmic F/L-tree/Merkle counts are in the table above.
 
-1. **Transport Key Exchange (`X25519MLKEM768`)**: At or before `QConDualHeight`,
-   all `iotex-core` consensus and sentry nodes MUST use `go-libp2p` `TLS 1.3` or
-   `QUIC` transport configured with Go 1.26 standard-library hybrid
-   `X25519MLKEM768` enabled and required for consensus-topic peers, disabling
-   legacy `X25519`-only `Noise` fallback on validator/sentry ports.
-2. **Hash-Based Peer Authentication (`PEER_CERT`)**: During handshake, a
-   validator or authorized sentry presents a 24-hour (`notAfter - notBefore <= 86400s`)
-   `PEER_CERT` binding its ephemeral TLS SubjectPublicKeyInfo SHA-256 digest to
-   its on-chain `candidateOwner` via an `SLH-DSA-SHA2-192s` signature. Peers
-   verify `PEER_CERT` once per connection setup (`< 4 ms`), eliminating reliance
-   on long-lived `secp256k1` or `Ed25519` `PeerID` keys for validator authentication.
-3. **Optional Symmetric PSK Defense-in-Depth**: Delegates SHOULD additionally
-   configure rotating 256-bit symmetric Pre-Shared Keys (PSKs) on private
-   validator-to-sentry tunnels (e.g., WireGuard PSK or TLS 1.3 external PSK
-   mixed with `X25519MLKEM768`), preserving confidentiality even against a
-   simultaneous break of `X25519` and `ML-KEM`.
+The requested implementation targets are ~30–60 ms tree generation on an
+8–16 core validator with SHA-NI / ARMv8 SHA2, ~350–600 ms on one core, and 0 ms
+steady-state rotation on the BFT critical path when background generation and
+certification finish in advance. These are unverified targets, not measurements
+in the inspected code and not consensus timeouts. Cold startup includes
+synchronization, PoP/certification and abstention, not just tree generation.
 
-### 9. Bandwidth, Storage, and Verification Cost
+Verification has 51 partial chains (about 7.5 F steps on average, with the
+checksum affecting the exact average), 50 L-tree hashes and 16 Merkle path
+hashes. The approximate budget of 450–900 SHA-256 calls must distinguish logical
+F/H operations from underlying PRF calls/compressions. The targets are <0.15 ms
+single-signature verification on one core and <1.2 ms for all 24 votes on four
+cores, within Wake's 450 ms AcceptLockEndorsementTTL and CommitTTL. Activation
+requires measured end-to-end latency including hashing, parsing, locks, network
+propagation and tail behavior. The arithmetic verifier cannot certify these
+performance claims.
 
-Assuming 24 active delegates, 2.5-second blocks (`34,560` blocks/day; `24`
-epochs/day of `1,440` blocks each):
+### 10. Events, API, and compatibility
 
-| Scheme | Per-Signature | Per-Block (`17` / `24` Signers) | Unpruned Annual Growth | Pruned Annual Retention (Checkpoints + 30d Window) | Block Verify CPU (4 cores, SHA-NI/ARMv8) |
-|---|---|---|---|---|---|
-| Classical `IIP-52` `BLS12-381` *(quantum-broken)* | 48 B / 96 B agg | ~0.2 KB | ~2.5 GB/yr | ~2.5 GB/yr | ~1.5 ms |
-| Naive Hybrid (`ML-DSA-87 + SLH-DSA-192s`, `IIP-64 §4.7`) | 20,851 B | 354.5 KB / 500.4 KB | **6.31 TB/yr** | 6.31 TB/yr | ~28 ms |
-| Naive Pure `SLH-DSA-SHA2-192s` per block | 16,224 B | 275.8 KB / 389.4 KB | **4.91 TB/yr** | 4.91 TB/yr | ~24 ms |
-| **This IIP (`XMSS-SHA2_16_192` + Hourly `SLH-DSA` Checkpoint)** | **1,636 B** (`1,708 B` env) | **29.0 KB / 41.0 KB** | **~520 GB/yr** | **~46 GB/yr** (`~3.4 GB/yr` permanent `SLH-DSA` checkpoints + 30d rolling `XMSS`) | **`< 1.2 ms`** |
+Emit `CandidateGuardChanged` only after a successful atomic transition, with
+indexed candidateID and root key ID (`SHA-256(uint32(rootAlgID)||rootPubKey)`),
+and data containing op, consumed generation/nonce, resulting generation/nonce,
+execution-time owner, resulting owner and actual sponsor. BIND uses op zero and
+its owner sender. The integration MUST publish the exact append-only log schema
+before activation. Queries by immutable candidate ID return the canonical guard,
+certificate, cursor and checkpoint records with the state height used. An absent
+guard is represented as an empty record with zero counters; never synthesize a
+record from a mutable owner lookup.
 
-* Subtree rotation (`SubtreeCert = 16,334 B` once every up to 8 epochs per
-  delegate) adds `< 60 KB` per 8 hours across all 24 delegates (`< 70 MB/year`,
-  negligible).
-* Generating a fresh `XMSS-SHA2_16_192` subtree on node startup requires
-  $65{,}536 \times 51 \approx 3.34\times 10^6$ `SHA-256` compressions (`~15–25 ms`
-  on a single modern server core with hardware SHA2 instructions).
+Legacy blocks and actions replay with their original fork rules. Existing
+candidate BLS proto/state fields are retained even after their requirements are
+retired. New protobuf oneofs and footer/proposal fields are appended, not reused.
+No block header core field is repurposed. Block-header public-key dispatch and
+pruned-header API support are coordinated breaking changes at the new gates.
+Voter bucket guards retain their independent scope and authorization.
 
----
+### 11. Required vectors and activation gates
+
+The implementation release MUST publish and pass:
+
+* Positive and negative FIPS 205 and XMSS known-answer tests; all transcript
+  bytes, context lengths, domains and ABI selectors; malformed, duplicate,
+  unknown-field and non-minimal protobuf/ABI tests; cross-network, wrong-owner,
+  stale nonce, anchor-fork, deadline, sponsor and acceptance-splicing failures.
+* Every operation and legacy escape hatch, including ownership transfer of a
+  legacy empty-Identifier candidate, both deactivation phases, endorsement
+  variants, direct mutation paths, independent bucket guards, contract internal
+  calls, routing-slot writes and snapshot rollback on both storage backends.
+* A mints / B re-proposes a locked unmodified block; distinct mint/round hashes,
+  non-canonical PoL rejection, mixed proposal/commit proof semantics, header
+  dispatch, COINBASE, rewards and productivity identity across ownership changes.
+* Restart with absent/stale eManagerDB, startup abstention, tree exhaustion,
+  background expiry rotation, sequence collision, VM cloning, leaf reuse and
+  cross-certificate double voting. Test old lock/mint leaves against a newer
+  commit cursor and cached certificates across revocation.
+* Epoch boundary tests proving no SLH dependency in H_e commit or H_e+1 poll;
+  checkpoint inclusion no earlier than H_e+2; alternate quorum subsets; missing
+  checkpoints at e+2; footer state commitments; refusal to prune before finality;
+  archival replay and authenticated pruned bootstrap.
+* Full-handler gas and full-node timing benchmarks, DoS ceilings with failing
+  actions and cache misses, P2P negotiated-group/downgrade tests, and an external
+  cryptographic and consensus review.
+
+Before assigning activation heights, publish the actual proto field and receipt
+status allocations, confirmed storage tags and Erigon object indices, pinned
+IIP-59 contract bindings, deterministic evidence/penalty integration, state-root
+API and pruning proof format, and all benchmark results. These are explicit
+release gates; a prose update and an arithmetic script alone do not establish
+that a new consensus protocol is safe to activate.
 
 ## Rationale
 
-* **Why pure hash instead of a lattice+hash hybrid in consensus?** Adding a
-  lattice signature (`ML-DSA-87`, `+4,627 B` per signer) increases every BFT
-  vote and block footer by `3.7×` (`+111 KB/block`) while adding **zero**
-  security over `SHA-256` / `SHA-512`: `SLH-DSA` and `XMSS` already achieve
-  Category-3 post-quantum security under standard SHA-2 assumptions alone, which
-  every blockchain already depends on for block hashing and Merkle state roots.
-  Removing lattices from consensus aligns consensus directly with `IIP-65`
-  Bunker Mode.
-* **Why `XMSS-SHA2_16_192` (`h = 16`) specifically?** `XMSS-SHA2_16_192` is an
-  off-the-shelf NIST SP 800-208 standard parameter set (`OID = 0x0000000E`) at
-  the exact same 192-bit Category-3 security level as `IIP-65`'s
-  `SLH-DSA-SHA2-192s`. Compared to `h = 10` (`1,492 B` signature, `1,024`
-  leaves—too small even for a single `1,440`-block epoch of 3-phase BFT votes),
-  `h = 16` adds only `144 bytes` (`+9.6%`) to the signature while raising leaf
-  capacity `64×` to `65,536` leaves (`~15` full epochs of BFT headroom), still
-  generating in `< 25 ms` in RAM.
-* **Why volatile-only RAM subtrees instead of HSM monotonic counters?** Requiring
-  all 24 community delegates to procure custom PKCS#11 HSMs supporting stateful
-  `XMSS` creates severe operational friction and vendor lock-in. Because a
-  height-16 tree builds in `< 25 ms` and `SubtreeCert` delegation is cheap,
-  never persisting `XMSS` secret state to disk eliminates crash/restore index
-  reuse by construction on commodity Linux servers.
-* **Why keep hourly stateless `SLH-DSA` checkpoints?** Checkpoints provide two
-  major benefits at `< 3.5 GB/year`: (1) long-range historical finality depends
-  purely on **stateless** FIPS 205 signatures, even if an operator later
-  mishandles an expired subtree; and (2) full nodes can safely prune `90%+` of
-  historical per-block `XMSS` witness bytes after 30 days.
+A cold root separates asset/control authority from the online consensus host.
+Mandatory sub-root PoP makes committee eligibility depend on possession of a
+usable key. Emergency root-issued certificates remain possible without requiring
+the cold key to sign every epoch checkpoint or restart certificate.
 
----
+XMSS makes frequent messages smaller while SLH-DSA supplies stateless key
+certification and epoch checkpoints. Hash-based signatures avoid relying on
+lattice or elliptic-curve hardness for consensus authentication; they do not
+prove immunity to all mathematical attacks. BLAKE2b block hashes, SHA-256
+certificate IDs and committee digests still have their own collision-security
+bounds, distinct from a signature parameter's security category.
 
-## Backward Compatibility
+Volatile trees reduce disk rollback risk, but do not replace consensus locking,
+startup abstention or clone prevention. Correct tree-build accounting includes
+all WOTS+ chain steps and L-tree compression. Background preparation removes
+rotation from the steady-state critical path only if it completes in time.
 
-* Before `QConGuardHeight`, no consensus, staking, or P2P rule changes.
-* Between `QConGuardHeight` and `QConDualHeight`, candidate guarding is opt-in
-  and backward-compatible with existing block explorers and voter staking tools.
-* `QConDualHeight` and `QConPureHeight` are consensus-breaking hard forks
-  requiring coordinated delegate upgrades. Historical blocks prior to each fork
-  height continue to validate under the rules active at their respective heights
-  (`secp256k1` or `IIP-52` `BLS12-381`).
-* Voter staking actions (`CreateStake`, `DepositToStake`, `IIP-65`
-  `BindBucketGuard` / `GuardedBucketOp`) remain 100% compatible.
-
----
-
-## Test Cases
-
-Implementations MUST include automated unit, fuzz, and multi-node `e2etest`
-vectors covering at least:
-
-1. **ACVP & RFC/NIST Conformance**: `SLH-DSA-SHA2-192s` (`0x12`) against NIST
-   FIPS 205 ACVP vectors; `XMSS-SHA2_16_192` (`0x30`, `OID = 0x0000000E`)
-   against NIST SP 800-208 reference vectors; exact `qconDomain` check for
-   Mainnet and Testnet (`§7`).
-2. **Candidate Control-Plane Lock**: Bind a candidate guard via
-   `BindCandidateGuard`; verify that subsequent ECDSA-signed `CandidateUpdate`,
-   `CandidateActivate`, self-stake `Unstake`, and locked `IIP-59` reward
-   redirection fail with `ErrCandidateGuarded`, while `GuardedCandidateOp`
-   (`UPDATE_PROFILE`, `ROTATE_ROOT`) succeeds and increments `nonce` /
-   `generation`.
-3. **Restart Subtree Rotation (Zero Index Reuse)**: Kill (`SIGKILL`) a running
-   Roll-DPoS validator mid-epoch, restart it without persistent `XMSS` state,
-   and verify it generates a fresh `SubtreeCert` with
-   `subtreeSeq > highestSubtreeSeq`, attaches `inlineCert` once, and resumes
-   BFT voting with zero rejected or duplicate `(certID, leafIndex)` pairs.
-4. **Equivocation & Leaf-Reuse Rejection**: Inject two distinct `ConsensusVote`
-   messages signed with the same `(certID, leafIndex)` (and separately a
-   `BlockFooter` with a non-increasing `leafIndex` under the same `subtreeSeq`);
-   verify immediate rejection with `ErrXMSSEquivocation`, blacklisting of
-   `certID`, and generation of `SlashableLeafReuseProof`.
-5. **Fault-Injection Self-Check (`Verify-Before-Release`)**: Inject a 1-bit flip
-   into an intermediate WOTS+ chain during `SLH-DSA` and `XMSS` signing; verify
-   the signer aborts in memory without transmitting the corrupted signature and
-   rotates its active `XMSS` subtree.
-6. **Expired / Wrong-Epoch `SubtreeCert`**: Verify rejection of `EndorsementV2`
-   when `epochNum < startEpoch`, `epochNum > endEpoch`,
-   `endEpoch - startEpoch + 1 > 8`, or after `ROTATE_ROOT` increments
-   `CandidateGuardRecord.generation`.
-7. **Epoch Finality Checkpoint & Pruning**: Execute across an epoch boundary
-   (`height = 1440`), verify creation and validation of the 17-of-24 stateless
-   `SLH-DSA` `EpochFinalityCheckpoint`, prune prior-epoch `EndorsementV2`
-   signatures on a syncing full node, and verify fast-sync verification against
-   the checkpoint.
-
----
+Delaying checkpoints until after the epoch's terminal commit and next poll
+snapshot keeps stateless signing outside the terminal BFT deadline. The e+2
+backstop gives a deterministic liveness cost if a stateless quorum is unavailable.
 
 ## Security Considerations
 
-* **Live VM Snapshot / Memory-Clone Hazard**: While never writing `XMSS` keys to
-  disk eliminates crash/backup rollback, pausing and cloning a live VM's RAM or
-  reverting a hypervisor memory snapshot could duplicate an active in-memory
-  `nextLeaf` counter. Validator operators MUST run consensus signers on
-  bare-metal hosts or VMs with live memory snapshotting disabled, and `iotex-core`
-  MUST enforce `VMGENID` change detection (`§4.2`) plus immediate peer-reported
-  `certID` blacklisting if duplicate `(certID, leafIndex)` votes ever appear on
-  gossip.
-* **Sub-Root vs. Cold Root Separation**: If a delegate enables an online
-  `consensusSubRootPK` (`0x12`) for automated `SubtreeCert` rotation, compromise
-  of the consensus host exposes `consensusSubRootPK` (allowing rogue votes until
-  revoked) but **cannot** steal the candidate's self-stake, change
-  `rewardAddress`, or rotate `rootPubKey`—all of which require the offline cold
-  `rootPubKey`. The candidate owner can immediately revoke a compromised
-  `consensusSubRootPK` via `GuardedCandidateOp(SET_CONSENSUS_SUBROOT)` from cold
-  storage.
-* **Gossip DoS Protection**: Before running `XMSS` (`~0.15 ms`) or `SLH-DSA`
-  (`~3.5 ms`) verification on inbound P2P consensus messages, nodes MUST verify:
-  (a) the peer connection is authenticated under an active delegate/sentry
-  `PEER_CERT` (or rate-limited relay budget), (b) `candidateOwner` is in the
-  current 24-delegate set, (c) `inlineCert` is only accepted when
-  `subtreeSeq > highestSeenSubtreeSeq` with a rate cap of at most 2 new
-  `SubtreeCert` announcements per delegate per epoch, and (d) malformed byte
-  lengths fail immediately prior to hashing.
-* **Relationship to IIP-64 §4.7**: This IIP provides the concrete, deployable
-  Roll-DPoS consensus specification referenced at a high level in IIP-64 §4.7,
-  replacing the `500 KB/block` lattice+hash per-block strawman with a pure-hash
-  two-tier design that cuts steady-state block signature size by more than `12×`.
+Bind before owner-key compromise. After binding, loss of the cold root has no
+ECDSA escape hatch. An online sub-root compromise permits consensus forgery
+until revoked, but cannot issue candidate-management grants. A root compromise
+can change the candidate; a stateless checkpoint is not protection against a
+later compromise of enough historical checkpoint keys. Trusted checkpoints,
+key retirement and authenticated historical committee transitions remain part
+of long-range security.
 
----
+A compromised or cloned XMSS signer can reuse leaves. Immediate local
+blacklisting limits further use but is not a substitute for deterministic
+on-chain evidence handling. Bearer sponsorship permits copying and gas griefing;
+authenticated transport and admission budgets do not replace signature checks.
+Pruning trades independent historical replay for authenticated checkpoints and
+retained state proofs; archives remain necessary.
+
+## Implementation
+
+This revision specifies changes to staking actions/state managers, block header
+serialization and producer resolution, Roll-DPoS proposals/endorsement manager,
+footer finalization, rewarding/slashing identity, Erigon storage registration,
+IIP-59 execution adapters, and validator transport. No implementation or measured
+latency is claimed by this document. The standalone `verify_iip66.py` computes
+and checks the published arithmetic, selector, domain and encoding values using
+only the Python standard library; it is not a cryptographic implementation.
+
+## Revision History
+
+**Draft 2 (2026-12-03)** replaces mutable-owner guard indexing with immutable
+candidate IDs, closes control-plane escape hatches, defines all operations and
+acceptance transcripts, requires sub-root PoP, splits mint from round proposal,
+delays checkpoints, retains startup abstention, and corrects resource accounting.
+All undeployed Draft 1 transcripts and action schemas are superseded.
 
 ## Copyright
 
