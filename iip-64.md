@@ -13,7 +13,7 @@ Requires: —
 Replaces: N/A
 ```
 
-> **Editor's revision note (Revision 9, 2026-12-03).** Closes the `IIP-60` Pectra `EIP-7702` (`SetCodeTxType = 0x04`) authorization-tuple bypass against PQ-migrated accounts (§4.4); corrects `EIP-4844` (`0x03` / `0x0a` KZG) trusted-setup exposure and aligns with [`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089) deprecation (§1.2, §2.3, §13.2); fulfills the `IIP-65` post-break `Type 0x05` sponsor-envelope reservation (§4.4); aligns consensus (§4.1.3–4.1.4, §4.7) and Go 1.26 `go-libp2p` `X25519MLKEM768` P2P (§5.2) with **IIP-66** (Pure-Hash Roll-DPoS Consensus, `XMSS-SHA2_16_192` `0x30` + `SLH-DSA-SHA2-192s` `0x12`); bans unnoised Lattice Isomorphism (`LIP`) schemes and algebraic hashes on long-lived roots (§4.1.2); and restores the corrupted Phase 1 row in the §6.1 roadmap table.
+> **Editor's revision note (Revision 10, 2026-12-03).** Completes Revision 9’s alignment with IIP-65 and IIP-66: reconciles pure-hash two-tier consensus, activation, custody, aggregation, and signing domains throughout; corrects the IIP-52 mainnet deployment description; scopes mandatory lattice + hash bundles to ioTube bridge and high-value admin roles (and any proposed non-IIP-66 hybrid consensus profile); adds registry bundle support and reserved SHAKE-256 identifiers; requires pure-Go consensus verification and Verify-Before-Release signing; and restores the required test-vector categories (§19).
 
 ## Abstract
 
@@ -21,9 +21,9 @@ This IoTeX Improvement Proposal (IIP) specifies a comprehensive, phased migratio
 
 The migration proceeds across five phases (2026–2033) and introduces: a PQ signature verification precompile; an EIP-2718-compatible PQ-authenticated transaction type; a PQ Key Registry; consensus-layer dual-signing with PQ checkpoint attestations; zkSTARK-based migration proofs for hidden-key accounts; a hash-hidden ("bunker") address strategy for accounts whose public keys are not yet exposed; the iPACT address-control timestamp scheme for pre-committed rescue; a five-level IoTeX PQC Maturity Model with on-chain metrics (§7); protocol guardrails that prevent new quantum-vulnerable deployments (§8); a quantum-milestone-triggered acceleration mechanism mapped to observable milestones (§9); and a cryptographic-agility framework with an explicit re-parameterization trigger (§4.11).
 
-The consensus layer is specified **hash-based-first** (§4.7), reflecting the guidance that the highest-value, most-exposed signatures should avoid structured assumptions, and the acceleration mechanism (§9) is triggered by classical/AI cryptanalysis as well as by quantum-hardware milestones. BLS aggregation (IIP-52) is explicitly positioned as a classical-era transitional optimization (§3.12).
+The consensus layer is specified **hash-based-first** (§4.7), reflecting the guidance that the highest-value, most-exposed signatures should avoid structured assumptions, and the acceleration mechanism (§9) is triggered by classical/AI cryptanalysis as well as by quantum-hardware milestones. IIP-52’s deployed BLS key registration is distinguished from block-signature aggregation, which was never enabled on mainnet and is superseded by IIP-66 (§3.12).
  The ioTube cross-chain bridge — the ecosystem's largest single pool of locked value — is addressed as a front-loaded migration target (§4.14), covering witness keys, the contract upgrade authority, and on-chain verification on both local and remote chains.
-The migration additionally **requires hybrid-robust signatures (cross-family lattice + hash) for consensus, bridge, and admin keys** (§4.1.4) — independent assumptions combined so that no single break can compromise the highest-value keys — and specifies a **pre-staged recovery mode** (§6.4) so that a crisis response does not begin from zero.
+The migration specifies **100% pure-hash two-tier consensus (IIP-66)** alongside **mandatory cross-family lattice + hash (2-of-2) hybrids for ioTube bridge and high-value smart-contract admin keys** (§4.1.4). The latter combine independent assumptions so a single-family break cannot compromise those hybrid-required keys. A **pre-staged recovery mode** (§6.4) ensures crisis-response planning begins before a break.
 
 Upon completion, all IoTeX transactions, consensus attestations, and DePIN device identities will be secured exclusively by post-quantum cryptographic algorithms, achieving the highest maturity level (PQ-Enabled) before the projected arrival of cryptographically-relevant quantum computers (CRQCs).
 
@@ -84,7 +84,7 @@ The current public debate (Drake's "bunker mode" call for maximal acceleration a
 
 A break of elliptic-curve or lattice hardness need not come from a quantum computer at all: it could arrive as a classical algorithmic result (a faster-than-Pollard-ρ ECDLP algorithm, or a large downward revision of lattice core-SVP estimates) with no hardware precursor to observe. This IIP therefore defines **non-quantum triggers** in §9.2 alongside the quantum-hardware milestones, and treats them as equally actionable.
 
-A second, faster-moving version of this debate concerns **AI-accelerated classical cryptanalysis** — the possibility that a mathematical breakthrough (not a quantum computer) allows ordinary computers to compute discrete logarithms. This would present no hardware precursor and could arrive as a paper, not an announcement (the "mathocalypse"). Lindell's counter-argument is material and is recorded here for balance: elliptic-curve cryptography has seen no meaningful algorithmic progress in 30 years (the best known attack on a 256-bit curve remains generic ~2^128 work), whereas factoring, hash cryptanalysis, and lattice algorithms *have* seen progress (Lindell cites cryptanalytic advances on the lattice signature candidate HAWK). This IIP does not adjudicate the debate. It adopts the one response on which both sides agree: **combine independent assumptions (hybrid-robust signatures, §4.1.4), so that a break of any single assumption family does not compromise high-value keys.**
+A second, faster-moving version of this debate concerns **AI-accelerated classical cryptanalysis** — the possibility that a mathematical breakthrough (not a quantum computer) allows ordinary computers to compute discrete logarithms. This would present no hardware precursor and could arrive as a paper, not an announcement (the "mathocalypse"). Lindell's counter-argument is material and is recorded here for balance: elliptic-curve cryptography has seen no meaningful algorithmic progress in 30 years (the best known attack on a 256-bit curve remains generic ~2^128 work), whereas factoring, hash cryptanalysis, and lattice algorithms *have* seen progress (Lindell cites cryptanalytic advances on the lattice signature candidate HAWK). This IIP does not adjudicate the debate. It adopts the one response on which both sides agree: **combine independent assumptions for bridge and high-value admin keys (hybrid-robust signatures, §4.1.4), so that a break of either signature family alone does not compromise those keys.** IIP-66 consensus instead minimizes assumptions with its pure-hash two-tier profile.
 
 ## 2. Threat Model and Risk Assessment
 
@@ -241,7 +241,7 @@ Meta's [engineering blog](https://engineering.fb.com/2026/04/16/security/post-qu
 * The dual-path approach of Kiraz and Kardas is directly applicable: IoTeX accounts that have transacted (revealed keys) follow Scenario A; accounts that have only received (hidden keys) follow Scenario B. The Ethereum-specific STARK circuit design can be adopted with minimal modification for IoTeX's Keccak-256 address derivation.
 * The "private incentive" model in BIP-361 (a clear deadline to motivate migration) is applicable to IoTeX but must be calibrated to IoTeX's governance model (24 delegates, community voting) and the DePIN device lifecycle.
 * **New in this revision:** the EF's hash-based lean path, Drake's hash-only argument, and Buterin's lattice-parameter warning all point the same way — treat the hash-based option as co-primary, and treat lattice parameter sizes as provisional and revisable. This is reflected in §4.1, §4.11, §4.13, and §4.7.
-* **BLS is a dead end for PQ purposes.** IIP-52 (BLS signature aggregation, shipped with the Zanzibar hard fork) compresses block signatures using pairing-based cryptography, which is **not** quantum- or AI-resistant. IIP-52 and IIP-64 are not in conflict provided BLS is understood as a *classical-era compression optimization*: it reduces today's block-signature size, and its role is superseded by the PQ consensus design of §4.7. Any BLS deployment SHOULD be structured so that the aggregated attestation can be replaced without a further address/format migration.
+* **BLS is a dead end for PQ purposes.** On `iotex-core` mainnet (Zanzibar), IIP-52 shipped candidate `BLSPubKey` registration and proof-of-possession (`EnforceBLSPoP`) in staking state. Active `BLS12-381` block-signature aggregation (`iotex-core#4843/#4851`) was never enabled on mainnet; that proposed classical-era compression path is directly superseded by IIP-66 (§4.7). BLS is pairing-based and quantum-vulnerable.
 
 ### 3.13 Comparative Summary
 
@@ -250,7 +250,7 @@ Meta's [engineering blog](https://engineering.fb.com/2026/04/16/security/post-qu
 | **Signature Scheme** | leanXMSS/WOTS (lean) + Falcon/ML-DSA/SLH-DSA (evaluating) | ML-DSA (proposed) | Scheme-agnostic (ZKP-based) | EdDSA DMS + PQ-NIZK | ML-DSA + zkSTARK | XMSS → SLH-DSA | ML-DSA-65 (users); hash-based-first consensus; zkSTARK migration |
 | **Security Level Target** | Not stated | Not stated | Not stated | Not stated | Not stated | Level 1–5 (per param) | **≥ Category 3 for long-lived keys** |
 | **Migration Model** | Account abstraction (opt-in) | Flag-day sunset (forced) | New tx type + off-chain proof | Seed-based DMS (opt-in) | Dual-path (revealed/hidden) | Hard fork (PQ-native) | Phased hybrid (incentivized) + bunker track |
-| **Consensus Layer** | leanXMSS + SNARK aggregation | N/A (PoW unchanged) | Not addressed | Not addressed | Not addressed | XMSS/SLH-DSA native | Mandatory lattice AND hash bundle; direct verification baseline |
+| **Consensus Layer** | leanXMSS + SNARK aggregation | N/A (PoW unchanged) | Not addressed | Not addressed | Not addressed | XMSS/SLH-DSA native | Pure-hash two-tier (`SLH-DSA-192s` + volatile `XMSS-SHA2_16_192`, IIP-66); direct verification baseline |
 | **Backward Compatibility** | High (AA-based) | Moderate (soft fork) | High (new tx type) | High (same address) | High (one-way transition) | Low (new chain) | High (phased, incentivized) |
 | **Aggregation** | SNARK-based (leanVM) | N/A | Recursive zkSTARK | One-time proof | Not addressed | N/A | Recursive zkSTARK + precompile |
 | **ZK Proof System** | General-purpose | zkSTARK (proposed) | SP1/RISC0 zkVM | Ligetron zkVM | SP1 zkVM (STARK-native) | N/A | SP1 zkVM (STARK-native) |
@@ -276,7 +276,7 @@ This floor is set deliberately above the minimum available, because (a) the hori
 
 * **ML-DSA (FIPS 204, Module-Lattice):** the **primary lattice-based** PQ signature scheme, used for user transactions and admin keys (the consensus role is specified separately in §4.7, where a hash-based scheme is primary).
   * **ML-DSA-65 (Category 3)** — the default for user transactions. Public key 1,952 B; signature 3,309 B.
-* **ML-DSA-87 (Category 5)** — REQUIRED as the **lattice half** of the consensus hybrid (§4.7, §4.1.4) and RECOMMENDED for high-value smart-contract admin keys. Public key 2,592 B; signature 4,627 B.
+* **ML-DSA-87 (Category 5)** — REQUIRED as the **lattice half of 2-of-2 ioTube bridge and high-value admin hybrids** (§4.1.4, §4.14); consensus uses the pure-hash IIP-66 profile (§4.7). Public key 2,592 B; signature 4,627 B.
   * **ML-DSA-44 (Category 2)** — MAY be used only for bounded/low-value contexts or explicit compatibility, and MUST be labeled Category 2. Public key 1,312 B; signature 2,420 B.
 * **SLH-DSA (FIPS 205, Stateless Hash-Based):** the **co-primary**, hash-only scheme. SLH-DSA relies solely on hash-function security and is offered as an equal-status option, not a fallback, so deployers may avoid lattice assumptions entirely.
   * **SLH-DSA-SHA2-192s (Category 3)** — REQUIRED option for long-lived DePIN device identities and RECOMMENDED where signature size is tolerable. Public key 48 B; signature 16,224 B.
@@ -310,8 +310,9 @@ This table is the **single source of truth** for algorithm identifiers and sizes
 | SLH-DSA-SHA2-256f | 0x15 | 5 | 64 | 49,856 | 2.16.840.1.101.3.4.3.25 | Active (optional, max) |
 | FN-DSA-512 | 0x80 | (pending FIPS 206) | 897 | 666 | (pending) | **Reserved — not active** |
 | SLH-DSA limited-use (SP 800-230) | 0x16–0x1B | 1/3/5 | (per set) | (smaller; per set) | (pending SP 800-230 final) | **Reserved — not active** |
+| SLH-DSA-SHAKE-{128s, 128f, 192s, 192f, 256s, 256f} (FIPS 205) | 0x20–0x25 (in listed order) | 1/3/5 | Per set; 0x22: 48 | Per set; 0x22: 16,224 | 2.16.840.1.101.3.4.3.26–31; 0x22: 2.16.840.1.101.3.4.3.28 | **Reserved — not active**; SHAKE-256 (Keccak/sponge) backup to SHA-2 (0x10–0x15); distinct from SP 800-230 (0x16–0x1B) |
 | XMSS-SHA2_16_192 (consensus) | 0x30 | 3 | 52 | 1,636 | 0x0000000E (SP 800-208) | **Active for Roll-DPoS consensus only (IIP-66)** |
-| XMSS / leanXMSS (additional consensus sets) | 0x31–0x3F | 3/5 | (per params) | (~1.6–2.7 KiB) | (SP 800-208 / RFC 8391) | **Reserved for consensus agility (IIP-66)** |
+| XMSS / leanXMSS (additional consensus sets) | 0x31–0x3F | 3/5 | (per params) | (~1.6–2.7 KiB) | (SP 800-208 / RFC 8391) | **Reserved for consensus agility (IIP-66)**; `0x32` reserves the SHAKE-256 XMSS backup |
 
 > ML-DSA-65 signature size is **3,309 bytes** (FIPS 204 Table 2), correcting the "3,293 bytes" figure used in Revision 1.
 
@@ -358,7 +359,7 @@ Every PQ signature in this IIP is computed over an explicitly defined, domain-se
   ```
 
   Both the PQ signature(s) and (where applicable) the ECDSA signature MUST verify over `registration_hash`. `registration_nonce` provides replay protection across the two registration paths.
-* **Consensus signing (delegate proposals and attestations).** With `bp` the block-proposal/attestation object,
+* **Smart-contract/checkpoint consensus consumers of `0x0B` only.** Native Roll-DPoS consensus signing transcripts MUST follow **IIP-66 §7**, including `qconDomain`, `IoTeX-PQ-Cand-*`, `IoTeX-PQ-Subtree-Cert-v1`, `IoTeX-PQ-Epoch-Final-v1`, and `IoTeX-PQ-Peer-Cert-v1`; they MUST NOT use `DOMAIN_CONS` below. IIP-65 native bucket operations separately follow `qsbDomain` and `IoTeX-PQ-Bucket-*`. For a smart-contract/checkpoint consumer of `0x0B`,
 
   ```
   DOMAIN_CONS = "IoTeX-PQ-Consensus-v1"
@@ -446,9 +447,9 @@ Following [EIP-2718](https://eips.ethereum.org/EIPS/eip-2718) (Typed Transaction
 5. **Mandatory `EIP-7702` (`SetCodeTxType = 0x04`, IIP-60 Pectra) authorization guard.** In `EIP-7702`, a third-party sponsor can submit a `0x04` transaction carrying inner `authorization_list` tuples signed by another EOA's `secp256k1` key. During state transition, `iotex-core` MUST check `PQKeyRegistry` for every recovered `authority` address in `authorization_list`: if `authority` has an active registered PQ key (or `PQ-Only` enabled), that authorization tuple MUST be rejected/skipped immediately without mutating `authority`'s code or nonce. Without this check, an attacker recovering a migrated account's retired ECDSA key could delegate malicious contract code onto the `PQ-Only` account. At Phase 4 (and under Emergency Track §6.2), ECDSA-signed `0x04` authorization tuples are disabled network-wide.
 6. **Post-break sponsor transport for `IIP-65` bunkers, vaults, and `IIP-66` candidate ops.** Fulfilling the transport reservation in `IIP-65`, `iotex-core` MUST accept Type `0x05` (both Hybrid Mode and Phase 4 / Emergency PQ-Only Mode) as a valid outer sponsor envelope carrying `IIP-65` `GuardedBucketOp`, Co-Custody Vault actions (`iips#93`), and `IIP-66` `GuardedCandidateOp` payloads, ensuring guarded staking buckets and vaults remain operable after legacy ECDSA envelopes are disabled.
 
-> **Binding invariant (normative).** The registry MUST NOT allow the same `(algorithm_id, pq_public_key)` to be bound to more than one IoTeX address, and MUST NOT allow an address to have more than one active PQ key. Violating this invariant enables address-confusion and replay-style attacks.
+> **Binding invariant (normative).** The registry MUST NOT allow the same `(algorithm_id, pq_public_key)` to be bound to more than one IoTeX address, and MUST NOT allow an address to have more than one active PQ key or hybrid bundle. Violating this invariant enables address-confusion and replay-style attacks.
 
-> **Hybrid key bundles (Revision 7).** A hybrid-robust key (§4.1.4) is a *pair* of keys from different families. For the key classes where a hybrid is REQUIRED (consensus, bridge, admin), the registry MUST store a **bundle** — `(lattice_algorithm_id, lattice_pk, hash_algorithm_id, hash_pk)` — bound to a single address, and MUST require **both** components to verify. The binding invariant above applies to the bundle as a whole: no two addresses may share a bundle, and a bundle's components MUST NOT be usable independently of each other.
+> **Hybrid key bundles (Revision 10).** A hybrid-robust key (§4.1.4) is a *pair* of keys from different families. For the key classes where a hybrid is REQUIRED (bridge, high-value admin, and any separately proposed non-IIP-66 hybrid role), the registry MUST store a **bundle** — `(lattice_algorithm_id, lattice_pk, hash_algorithm_id, hash_pk)` — bound to a single address, and MUST require **both** components to verify. The binding invariant above applies to the bundle as a whole and to each component: no two addresses may share a bundle or component, and a bundle’s components MUST NOT be usable independently of each other.
 
 ### 4.5 PQ Key Registry
 
@@ -459,13 +460,16 @@ contract PQKeyRegistry {
     struct PQKey {
         uint8   algorithmId;
         bytes   publicKey;
+        uint8   secondaryAlgorithmId; // zero for single-scheme user keys
+        bytes   secondaryPublicKey;   // empty for single-scheme user keys
         uint64  registeredBlock;
         uint64  registrationNonce;
         bool    active;
     }
 
     mapping(address => PQKey) public registry;
-    // Invariant: keccak256(algorithmId || publicKey) => bound address is injective.
+    // Invariant: each canonical key/bundle hash binds to exactly one address.
+    // Index both components as well as the complete bundle; reject cross-address reuse.
     mapping(bytes32 => address) public keyOwner;
 
     event KeyRegistered(address indexed addr, uint8 algorithmId, bytes32 keyHash, uint64 nonce);
@@ -500,13 +504,32 @@ contract PQKeyRegistry {
         bytes calldata ecdsaAttestation  // OPTIONAL: a manufacturer/attester signature; see §4.8
     ) external;
 
+    // Hybrid registration: primary = lattice, secondary = hash; BOTH proofs
+    // of possession bind the complete bundle and registration transcript.
+    // ownerAuthorization MUST establish the account's current authority.
+    function registerHybridBundle(
+        uint8 algorithmId, bytes calldata publicKey,
+        uint8 secondaryAlgorithmId, bytes calldata secondaryPublicKey,
+        bytes calldata primarySignature, bytes calldata secondarySignature,
+        bytes calldata ownerAuthorization
+    ) external;
+
+    // Atomic hybrid rotation authenticates both current and successor components.
+    function rotateHybridBundle(
+        uint8 newAlgorithmId, bytes calldata newPublicKey,
+        uint8 newSecondaryAlgorithmId, bytes calldata newSecondaryPublicKey,
+        bytes calldata currentPrimarySignature, bytes calldata currentSecondarySignature,
+        bytes calldata newPrimarySignature, bytes calldata newSecondarySignature
+    ) external;
+
     // Activation of PQ-only mode for a single account. Caller MUST be the account
     // itself (msg.sender == addr) or an authorized recovery delegate. Reverts if the
     // account has no active registered PQ key. Irreversible for the account, but the
     // contract exposes no permissionless, network-wide flip.
     function activatePQOnly() external;
 
-    // Key rotation: requires a valid signature by the CURRENT registered PQ key.
+    // Single-scheme rotation only; MUST reject hybrid-required accounts.
+    // Requires a valid signature by the CURRENT registered PQ key.
     function rotateKey(uint8 newAlgorithmId, bytes calldata newPqPublicKey,
                        bytes calldata rotationSignature) external;
 }
@@ -522,6 +545,8 @@ native_addr = keccak256( bytes("IoTeX-PQ-Addr-v1") || chain_id || algorithm_id |
 This derivation is domain-separated from secp256k1 address derivation, so a native-PQ address can never collide with (or be confused for) a legacy account, and no ECDSA key ever exists for it. `registerNativePQ` MUST reject a `pq_public_key` already bound to another address.
 
 **Notes.**
+
+* **Bundle storage and verification.** Single-scheme user keys MUST set `secondaryAlgorithmId = 0` and `secondaryPublicKey` empty. Hybrid-required roles MUST populate both slots with the approved lattice/hash pair; registration and every authorization MUST verify BOTH components, with no independent use of either slot. `registerHybridBundle` MUST authenticate the existing account authority (or an approved binding/recovery proof), prove possession of both new keys, and enforce the binding invariant. Its domain-separated registration transcript extends §4.2 to bind both algorithm identifiers and public-key hashes, the role/policy, chain, registry, address, and nonce with unambiguous encoding. `rotateHybridBundle` MUST atomically apply §4.11.2, binding the complete current and successor bundles and effective boundary and verifying both current signatures and both successor proofs of possession. Single-key entry points MUST NOT downgrade a required bundle. Exact bundle encoding/ABI and conformance vectors remain activation gates under §6.5.
 
 * The `registration_nonce` in `registration_hash` (§4.2) MUST be the current `registrationNonce` for the address and MUST be incremented on every successful registration/rotation, preventing replay of a registration signature.
 * `activatePQOnly` MUST be access-controlled as written (self or recovery delegate) and MUST NOT be callable permissionlessly. An irreversible, permissionless state flip would be a protocol-level hazard.
@@ -545,13 +570,13 @@ IoTeX's Roll-DPoS consensus with 24 delegates simplifies consensus PQ migration 
 **Signing frequency and the stateful-signature hazard (must be engineered, not assumed).** A common assumption — "signed once per epoch, like Ethereum's lean design" — does **not** hold for IoTeX. At a 2.5-second block time a single delegate may sign on the order of 34,560 times per day (≈ 12.6 million per year). This has two consequences:
 
 * **Stateless (SLH-DSA):** no state hazard, but each signature is 16,224 B at SLH-DSA-SHA2-192s (§4.1.3). This makes per-block bandwidth the binding constraint (see below), and motivates aggregation.
-* **Stateful (XMSS / leanXMSS):** signatures are far smaller (on the order of 2–3 KiB for typical parameters; to be confirmed against the final leanSig specification), but **reusing a one-time-signature index is catastrophic** — it discloses the private key. A stateful consensus scheme MUST therefore (a) size its hypertree (h) for years of 2.5-second signing, (b) hold the monotonic index inside an HSM/secure element, and (c) define an explicit disaster-recovery procedure that forbids signing from a rolled-back state. These requirements MUST be validated before any stateful scheme is activated.
+* **Stateful (XMSS / leanXMSS):** naive persistent signing at this frequency would require multi-year hypertrees, HSM monotonic counters, and rollback-safe disaster recovery; reuse of a one-time index can enable forgery. **IIP-66 instead mandates volatile-only (`mlock`ed RAM, discard-on-restart) `XMSS-SHA2_16_192` subtrees (`h=16`, `65,536` leaves)**. Cold `SLH-DSA-SHA2-192s` (`0x12`) candidate guards, represented by `CandidateGuardRecord` keyed by immutable `candidateID`, bind `consensusSubRootPK` and certify the hot subtrees. Signers MUST prevent in-process index reuse, rotate before exhaustion, and discard rather than restore hot signing state after restart. Hourly stateless `SLH-DSA` Epoch Finality Checkpoints provide durable finality evidence under IIP-66.
 
-**Scheme selection (REQUIRED — cross-family hybrid).** Delegate/consensus keys MUST use a **cross-family hybrid (lattice + hash)** (§4.1.4): every proposal and attestation MUST carry **both** a lattice signature (ML-DSA-87) and a hash-based signature (SLH-DSA-192s, or an audited XMSS/leanXMSS with the state-management controls above), and **both MUST verify** for the attestation to be accepted. The hash-based half is stateless (SLH-DSA) by default, or stateful (XMSS) where the state controls can be guaranteed.
+**Scheme selection — IIP-66 primary consensus track.** Roll-DPoS uses the pure-hash two-tier profile above, with no lattice signatures. The 2-of-2 lattice AND hash policy in §4.1.4 applies only if a non-IIP-66 consensus profile is separately proposed and approved; it is not an automatic fallback from IIP-66.
 
-* **Phase 1 — PQ Key Registry for Delegates.** Each delegate registers a **cross-family hybrid key bundle** (lattice + hash, §4.5) in a dedicated delegate registry contract.
-* **Phase 2 — Dual-Signed Blocks.** Block proposals include both ECDSA and PQ signatures; attestations from other delegates include both signature types. Clients MUST verify both, and an attestation is accepted only if **both** are valid — so compromise of a single key is insufficient (the classical half remains a residual dependency until the end-of-Phase-2 consensus transition; see §12.6).
-* **Consensus PQ-only transition (end of Phase 2, per §6.1).** After a governance-approved activation height, only PQ-signed block proposals and attestations are accepted; ECDSA-only delegates are excluded from the active set. (This is the *consensus* sense of "PQ-only". The account-level sense — `activatePQOnly`, §4.5 — and the execution-layer sense — PQ-only transactions with zero-filled legacy fields, §4.4 — are distinct and occur on their own schedules.)
+* **Phase 1 — `QConGuardHeight`.** Activate IIP-66 candidate guards and the authenticated `consensusSubRootPK`/subtree-certification control plane.
+* **Phase 2 — dual enforcement from `QConDualHeight` (Stage B rollout targeted in Phase 1, §6.1).** Require both legacy ECDSA and IIP-66 PQ consensus authentication; clients MUST verify both under IIP-66’s dual-stage rules.
+* **Consensus PQ-only transition — `QConPureHeight` (end of Phase 2 target, §6.1).** Enforce IIP-66 pure-hash proposals, endorsements, and finality checkpoints; ECDSA-only delegates are excluded. The ordered governance-approved gates are `QConGuardHeight` → `QConDualHeight` → `QConPureHeight`. Account-level `activatePQOnly` (§4.5) and execution-layer PQ-only transactions (§4.4) have separate schedules.
 
 **Bandwidth and storage sizing (revised).**
 
@@ -561,27 +586,29 @@ ML-DSA-87                 111,048 B  (108 KiB)       3.84 GB/day    ~1.40 TB/yr
 SLH-DSA-SHA2-192s         389,376 B  (380 KiB)       13.46 GB/day   ~4.91 TB/yr
 XMSS/leanXMSS (~2.5 KiB, ESTIMATE)  ~60,000 B (est.)  (~59 KiB)  ~2.07 GB/day  ~757 GB/yr
 Hybrid (ML-DSA-87 + SLH-DSA-192s) 500,424 B (488.7 KiB) 17.295 GB/day 6.313 TB/yr
+IIP-66: XMSS-SHA2_16_192 + Hourly SLH-DSA Checkpoint
+                          29.0–41.0 KB/block         ~520 GB/yr unpruned; ~46 GB/yr pruned
 ```
 
-Direct verification of both signature components is the baseline acceptance rule. Signature aggregation MAY be enabled only under §4.7.1. PQ migration MUST NOT depend on an unreviewed aggregation design. An unaggregated deployment still requires measured evidence that block propagation, verification, storage, and consensus timing remain within approved limits; otherwise the affected activation MUST be deferred or its resource parameters explicitly revised.
+The IIP-66 row reports its protocol sizing and retention model; the single-tier rows assume 24 signatures per block and are not identical traffic models. Direct verification of the applicable IIP-66 signatures, certificates, and checkpoints is the baseline acceptance rule; both components are required only for hybrid profiles. Signature aggregation MAY be enabled only under §4.7.1. PQ migration MUST NOT depend on an unreviewed aggregation design. An unaggregated deployment still requires measured evidence that block propagation, verification, storage, and consensus timing remain within approved limits; otherwise the affected activation MUST be deferred or its resource parameters explicitly revised.
 
 > **Illustrative hybrid cost, corrected in Revision 8.** ML-DSA-87 (4,627 B) + SLH-DSA-192s (16,224 B) = 20,851 signature bytes per signer. Assuming exactly 24 such signature pairs per block and a 2.5-second block interval: 500,424 B/block, 17,294,653,440 B/day, and 6,312,548,505,600 B per 365-day year. This is approximately 28.5% more signature bytes than SLH-DSA-192s alone, not a doubling. These are scenario calculations, not measured protocol traffic: they exclude keys, framing, additional consensus messages, retransmission, and failed rounds. Actual signer counts, block interval, and messages per round MUST be pinned to the target release in §6.5 before activation.
 
 > **Native verification is necessary but not sufficient.** Consensus aggregation MUST NOT use a pairing-based proof wrapper as its authorization boundary. Native STARK verification removes that wrapper dependency, but does not by itself establish quantum soundness, circuit correctness, or implementation security. The additional requirements in §4.7.1 apply independently of the migration-contract verifier choices in §4.9.
 
-**BLS / IIP-52 transition.** IIP-52 (BLS signature aggregation, Zanzibar hard fork) reduces *classical* block-signature size by compressing signatures into a single 96-byte aggregate, but BLS is pairing-based and therefore neither quantum- nor AI-resistant. BLS is adopted as a **classical-era transition optimization**, not an end-state; the aggregation role is superseded by the PQ consensus design above. Implementations SHOULD keep the attestation format forward-compatible so the transition from BLS aggregation to PQ attestations does not require a further address-format change.
+**BLS / IIP-52 transition.** IIP-52 shipped candidate `BLSPubKey` registration and proof-of-possession (`EnforceBLSPoP`) in mainnet Zanzibar staking state. Active `BLS12-381` block-signature aggregation (`iotex-core#4843/#4851`) was never enabled on mainnet. IIP-66 directly supersedes that unactivated aggregation path with pure-hash consensus; this migration does not depend on an intervening BLS aggregation deployment.
 
 ### 4.7.1 Aggregation Assurance and Activation Gates
 
-**Security boundary.** A proof that replaces direct signature checks becomes part of authorization. A proof-system, circuit, or verifier failure can bypass both signature components without breaking either signature algorithm. An aggregate MUST prove the same acceptance predicate as direct verification, not merely possession of a signature-shaped object.
+**Security boundary.** A proof that replaces direct signature checks becomes part of authorization. A proof-system, circuit, or verifier failure can bypass the applicable signature policy without breaking its signature algorithms, including both components of a hybrid bundle. An aggregate MUST prove the same acceptance predicate as direct verification, not merely possession of a signature-shaped object.
 
 Before activation, the aggregation deployment specification MUST publish:
 
 1. **Pinned construction:** proof-system and verifier versions, source commit and build hashes, verification-key or program/circuit identifiers, transcript/hash choices, fields, recursion layers, query counts, claimed classical and quantum security targets, and the analysis supporting those targets. A native STARK label is not a security proof.
-2. **Complete statement binding:** chain and protocol version, message/domain digest, block height and consensus round/step, committee epoch and authenticated committee root, ordered signer identities or a canonical bitmap, signature algorithms and bundle/policy versions, and the threshold/weight rule. Both lattice and hash signatures MUST verify for every counted signer; duplicates, unauthorized signers, stale committees, and cross-route bridge replays MUST be rejected.
+2. **Complete statement binding:** chain and protocol version, message/domain digest, block height and consensus round/step, committee epoch and authenticated committee root, ordered signer identities or a canonical bitmap, signature algorithms and bundle/policy versions, and the threshold/weight rule. For hybrid-required roles, both lattice and hash signatures MUST verify for every counted signer; for IIP-66 consensus, the complete native signature, certificate, and checkpoint predicate MUST hold; duplicates, unauthorized signers, stale committees, and cross-route bridge replays MUST be rejected.
 3. **Assurance evidence:** independent cryptographic and implementation reviews, arithmetic/circuit and serialization conformance tests, differential comparison against direct verification, malformed-proof and false-statement tests, fuzzing, and deterministic cross-platform verifier results. Published review findings MUST be resolved or explicitly block activation.
 4. **Resource envelope:** hardware/software and workload definitions; proof and original-signature sizes; peak memory; prover throughput and tail latency; worst-case invalid-proof verification; block propagation, consensus-round, and synchronization effects; and adversarial per-block limits. Protocol limits MUST be numeric, reproducible, and approved before activation; no unbenchmarked gas estimate is an activation constant.
-5. **Availability and failure procedure:** identify who can produce proofs, redundant prover operation, timeout behavior, and retention/availability of the underlying signatures and committee evidence for an explicitly specified interval. Missing or invalid proofs MUST NOT cause fail-open authorization. If an unaggregated mode is enabled, it MUST verify both original signatures within separately specified byte/work limits. If no valid mode is available, the operation MUST be rejected or the affected service safely halted under pre-authorized rules.
+5. **Availability and failure procedure:** identify who can produce proofs, redundant prover operation, timeout behavior, and retention/availability of the underlying signatures and committee evidence for an explicitly specified interval. Missing or invalid proofs MUST NOT cause fail-open authorization. If an unaggregated mode is enabled, it MUST verify all original signatures and certificates required by the applicable profile within separately specified byte/work limits. If no valid mode is available, the operation MUST be rejected or the affected service safely halted under pre-authorized rules.
 6. **Suspected-unsoundness response:** provide an independently authenticated way to disable new aggregate-based authorizations. The disabling authority MUST NOT depend solely on the suspect proof verifier. Treatment of already finalized history MUST be a separate, explicit governance decision; disabling a verifier MUST NOT silently rewrite historical validity.
 
 Aggregation MAY activate only after the deployment passes §5.4 where custody is implicated, the relevant §6.5 dependency entries are ready, and governance approves exact activation parameters. Consensus-node aggregation, on-chain migration verification, and each remote bridge verifier are separate deployments and MUST be assessed separately. A prototype or a benchmark on another chain does not satisfy this gate.
@@ -739,7 +766,7 @@ The normal path is ACTIVE → REGISTRATION_CLOSED → RETIRING → DISABLED; a p
 
 #### 4.11.2 Mandatory AND Bundles, Rotation, and Recovery
 
-**Normal operation.** Consensus, bridge, and admin authorizations MUST continue to satisfy lattice AND hash under §4.1.4. Registering an alternative key does not create an OR spending path. Partial verification, a missing signature, or disabling one component MUST NOT silently turn AND into OR or single-component authorization.
+**Scope and normal operation.** This subsection’s AND-bundle rotation and recovery rules apply to bridge and high-value admin roles and any separately approved non-IIP-66 hybrid role. Those authorizations MUST satisfy lattice AND hash under §4.1.4. IIP-66 consensus instead achieves assumption minimality through pure SHA-2 (`SLH-DSA-SHA2-192s` + volatile `XMSS-SHA2_16_192`), with reserved SHAKE-256 kernel agility (`0x22`, `0x32`); its candidate/root rotation and recovery follow IIP-66, not a lattice requirement. Reserved identifiers require explicit activation before use. Registering an alternative key does not create an OR spending path. Partial verification, a missing signature, or disabling one component MUST NOT silently turn AND into OR or single-component authorization.
 
 **Rotation.** Ordinary replacement of either component MUST authenticate the exact successor bundle and policy using the current complete AND policy, prove possession of both successor keys, and bind the role, chain/contract or route, current and successor bundle hashes, monotonic policy version/nonce, and effective boundary. Updates MUST be atomic; duplicate, stale, or cross-context updates MUST fail. A compromised component alone MUST NOT rebind ownership.
 
@@ -768,7 +795,7 @@ Contract accounts (Gnosis-Safe-style multisigs, ERC-4337 accounts) hold a substa
 ### 4.13 Rationale
 
 * **Why ML-DSA-65 (not -44) as the user default?** Because the horizon is a decade-plus and lattices carry a *concrete-security* risk (§2.3) that is best managed with headroom; Category 2 is retained only for bounded/low-value contexts. The cost is ~1 KiB more per transaction — far cheaper than a second migration.
-* **Why mandate lattice AND hash for high-value roles?** IoTeX chooses protection against a single signature-component forgery before detection, accepting added resource and custody costs. Shared dependencies and implementation failures remain relevant (§12.9). Ordinary user accounts MAY use a single supported scheme; they are not a fallback authorization path for hybrid-required roles.
+* **Why mandate lattice AND hash for bridge and high-value admin roles?** IoTeX chooses protection against a single signature-component forgery before detection, accepting added resource and custody costs. Shared dependencies and implementation failures remain relevant (§12.9). Ordinary user accounts MAY use a single supported scheme; they are not a fallback authorization path for hybrid-required roles.
 * **Why is SLH-DSA co-primary rather than a fallback?** Per §1.5 and §3.1, a deployer may reasonably prefer *no structured assumptions*. Making SLH-DSA an equal-status option lets that deployer act without waiting for a protocol change.
 * **Why not FN-DSA/Falcon?** Floating-point Gaussian sampling and side-channel sensitivity make it a poor fit for IoT and for constant-time client code; it is reserved for a future IIP.
 * **Why not an EdDSA-style seed migration?** IoTeX is secp256k1/ECDSA; the deterministic-seed property that makes Sui's DMS work is absent (§3.4). The mnemonic-preimage circuit (§4.9, Path B) is the closest analogue and is explicitly bounded.
@@ -805,11 +832,13 @@ These keys MUST migrate to post-quantum signatures and — like delegate keys (�
 
 ### 5.1 Cryptographic Libraries
 
+Consensus-critical Go verification in `iotex-core` (`pkg/pqcrypto`, IIP-65 `#5059` and IIP-66) MUST prefer audited, deterministic, pure-Go (CGO-free) implementations, conformance-tested against NIST ACVP vectors where applicable and the pinned XMSS profile’s vectors. This avoids C memory-safety bugs and cross-platform CGO nondeterminism in consensus. `liboqs`, Rust, and C bindings MAY be used in off-chain SDKs, wallets, or cross-checking fuzz harnesses; they are not the consensus verification baseline.
+
 | **Component** | **Library** | **Justification** |
 | --- | --- | --- |
-| ML-DSA | liboqs (Open Quantum Safe) | NIST-aligned, audited, C with Go/Rust bindings |
-| SLH-DSA | liboqs | Same library for consistency |
-| XMSS/leanXMSS (consensus) | audited XMSS implementation + HSM state store | Stateful hash signatures for consensus; RFC 8391; state-management controls per §4.7 |
+| ML-DSA | Audited, deterministic, pure-Go verifier (`pkg/pqcrypto`) | CGO-free consensus verification; NIST ACVP conformance |
+| SLH-DSA | Audited, deterministic, pure-Go verifier (`pkg/pqcrypto`) | CGO-free consensus verification; NIST ACVP conformance |
+| XMSS (consensus) | Audited, deterministic, pure-Go implementation | NIST SP 800-208 (`XMSS-SHA2_16_192`, OID `0x0000000E`), volatile `mlock` RAM-only per IIP-66 |
 | zkSTARK prover | SP1 (Succinct) | STARK-native prover; Rust, WASM-compatible |
 | zkSTARK verifier (on-chain), Option 1 | Native FRI/STARK verification precompile | T-break-sound (no pairing wrapping); higher gas, to be re-benchmarked (§4.9) |
 | zkSTARK verifier (on-chain), Option 2 | SP1 Solidity verifier (Groth16/PLONK over BN254) | Interim only; T-governance-only (§4.9); NOT post-quantum |
@@ -821,7 +850,7 @@ All client-side ML-DSA and SLH-DSA code MUST use constant-time, masked implement
 ### 5.2 Client Modifications
 
 * **Transaction pool:** accept and propagate Type `0x05`; validate both PQ and legacy signatures, and enforce the §12.5 mempool policy, before admission.
-* **Block validation:** verify PQ signatures on proposals and attestations (Phase 2+); reject ECDSA-only blocks after Phase 3 activation.
+* **Block validation:** enforce IIP-66’s `QConGuardHeight` → `QConDualHeight` → `QConPureHeight` rules (§4.7); require both ECDSA and PQ authentication at the dual gate and pure-hash consensus at the pure gate.
 * **State management:** integrate PQ Key Registry lookups (including the §4.5 binding invariant) into the transaction-validation pipeline.
 * **P2P networking:** upgrade `go-libp2p` / `go-p2p` peer connections to Go 1.26 standard-library `TLS 1.3` / `QUIC` hybrid key exchange (`X25519MLKEM768`, phasing out `X25519`-only `Noise`), paired on the 24-delegate validator/sentry mesh with `IIP-66` `SLH-DSA`-signed 24-hour `PEER_CERT` identity certificates and optional rotating 256-bit symmetric PSKs. Note: transport encryption protects against harvest-now-decrypt-later and Eclipse/MITM attacks; it is complementary to, not a substitute for, PQ transaction and consensus signatures.
 * **RPC endpoints:** expose methods for PQ key registration, migration-proof submission, key lookup, and key-exposure status (§4.6).
@@ -834,16 +863,19 @@ All client-side ML-DSA and SLH-DSA code MUST use constant-time, masked implement
 
 ### 5.4 Custody and Signer Readiness Gates
 
+**Scope.** Mandatory lattice AND hash custody applies to bridge and high-value admin roles and any approved non-IIP-66 hybrid role. IIP-66 consensus uses the pure-SHA-2 two-tier profile with reserved SHAKE-256 (`0x22`, `0x32`) agility, as scoped in §4.11.2.
+
 **Separate concepts.** A lattice AND hash bundle combines cryptographic assumptions. A multisig threshold counts distinct authorizers. MPC/threshold signing distributes the generation of an individual signature. None implies either of the others. For a t-of-n hybrid committee, every counted authorizer MUST satisfy both components of its authenticated bundle unless a separately reviewed construction proves the same policy. Choosing t lattice signers and unrelated t hash signers is not automatically equivalent.
 
-Before a role is mandated to migrate, the responsible deployment owner MUST publish a readiness matrix for both components, including:
+Before a role is mandated to migrate, the responsible deployment owner MUST publish a readiness matrix for all components of its applicable profile, including:
 
 * **Pinned implementations and hardware:** exact HSM/secure-element/firmware or protected-software versions, supported parameters, key generation/import/export constraints, attestations, vendor dependencies and relevant assurance scope. Hardware support MUST NOT be inferred from an algorithm name or roadmap. Any software substitution MUST have an explicitly accepted custody risk assessment.
 * **Key ceremonies and authorization:** entropy and hedged-signing policy, component separation, operator access controls, threshold membership and reconfiguration, proof of possession, message/bundle binding, logs, and a compromise/rotation runbook. A purported MPC protocol MUST identify its own security model, corruption threshold, setup, abort and concurrency behavior, and independent review; mature MPC support MUST NOT be assumed for every PQ scheme.
 * **Measured service readiness:** signing/verification latency and tail behavior, peak memory, throughput for ordinary and mass-migration workloads, and unavailable-provider behavior. Results MUST use the intended device/server and key-protection configuration, not an unrelated reference benchmark.
-* **Stateful-signer controls:** durable one-time-index allocation before signature release; atomic update/fencing against concurrent signers; crash, retry and ambiguous-write handling; non-rollbackable backups and restore; partition, failover and disaster-recovery tests; exhaustion tracking and advance rotation. A chain scan alone cannot reconstruct signing state because unpublished signatures may have consumed indices.
-* **Stateless operating mode:** every stateful deployment MUST also support an audited stateless-only configuration. Fallback activation and its keys MUST be pre-bound and exercised under §4.11.2. If state is uncertain, the stateful signer MUST stop; operators MUST NOT guess an index or restore old state and resume. Replacing the hash component with a stateless alternative MUST retain the lattice AND requirement.
-* **Recovery exercise:** test lost/unavailable keys, corrupted or stale backups, signer unavailability, committee changes, and provider outage. Demonstrate complete-bundle rotation and policy replay rejection on testnet before the corresponding mainnet role activates.
+* **Persistent stateful-signer controls (outside IIP-66):** durable one-time-index allocation before signature release; atomic update/fencing against concurrent signers; crash, retry and ambiguous-write handling; non-rollbackable backups and restore; partition, failover and disaster-recovery tests; exhaustion tracking and advance rotation. A chain scan alone cannot reconstruct signing state because unpublished signatures may have consumed indices.
+* **IIP-66 volatile-signer controls:** hot XMSS seeds and indices MUST remain in `mlock`ed RAM only, with no persistence or restoration; prevent concurrent index reuse, rotate before exhaustion, and discard on restart. Readiness tests MUST cover restart, crash, failover, fresh certified subtree creation, and hourly stateless SLH-DSA checkpoints.
+* **Stateless operating mode (outside IIP-66):** every persistent stateful deployment MUST also support an audited stateless-only configuration. Fallback activation and its keys MUST be pre-bound and exercised under §4.11.2. If state is uncertain, the stateful signer MUST stop; operators MUST NOT guess an index or restore old state and resume. For hybrid-required roles, replacing the hash component with a stateless alternative MUST retain the lattice AND requirement. IIP-66 follows its own volatile-subtree renewal and stateless checkpoint rules.
+* **Recovery exercise:** test lost/unavailable keys, corrupted or stale backups, signer unavailability, committee changes, and provider outage. Demonstrate complete-bundle rotation for hybrid roles, IIP-66 candidate/root rotation for consensus, and policy replay rejection on testnet before the corresponding mainnet role activates.
 
 **Acceptance.** Consensus requires readiness of the required active committee and its authenticated replacement procedure. Bridge readiness is per route and includes remote upgrade authority, verifier, witnesses, token-control paths and pause controls. Admin-role readiness covers every upgrade, mint, release, emergency and recovery authority in the declared scope; an ECDSA-only bypass prevents a complete PQ-readiness claim. Gaps MUST have owners and blocking status in §6.5. Missing custody capability blocks only the dependent rollout, not independent PQ engineering work. No gate is deemed satisfied merely because this IIP is published.
 
@@ -854,10 +886,10 @@ Before a role is mandated to migrate, the responsible deployment owner MUST publ
 | **Phase** | **Time Period** | **Objective** | **Key Deliverables** |
 | --- | --- | --- | --- |
 | **Phase 0: Foundation** | 2026 Q3 – 2027 Q2 | Ship immediate pure-hash bunkers, prune unused ECC bloat, & prepare registry | Ship **IIP-65** Bunker Mode (`SLH-DSA-192s` staking guards) and Co-Custody Vaults (`iips#93`); deprecate `EIP-4844` Blob Txs (`0x03`) and `0x0a` KZG ([`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089)); enable Go 1.26 `X25519MLKEM768` on `go-libp2p` TLS 1.3/QUIC; deploy `PQKeyRegistry` and STARK verifier contracts (voluntary registration); **launch iPACT commitment generation** (§4.10); **publish the §2.4 exposure census** |
-| **Phase 1: Core Execution & Delegate Guard** | 2027 Q3 – 2028 Q2 | Deploy native PQ verification, `EIP-7702` guard, & **IIP-66** Stage A/B | Hard fork deploying precompile `0x0B`, Type `0x05` (including `IIP-65` sponsor support), and the §4.4 **`EIP-7702` (`0x04`) authorization guard**; activate **IIP-66** `BindCandidateGuard` and dual-signed Roll-DPoS endorsements (`XMSS-SHA2_16_192` + `SLH-DSA` epoch checkpoints); front-load `ioTube` 2-of-2 hybrid migration (§6.1.1) |
-| **Phase 2: Hybrid Enforcement** | 2028 Q3 – 2030 Q2 | Make PQ the primary authentication mechanism while retaining compatibility | Soft deadline (2028 Q3): new accounts in official wallets default to PQ-capable; hard deadline (2029 Q3): transactions to PQ-registered accounts MUST use Type `0x05`; consensus transition (2030 Q1): PQ-only consensus, ECDSA-only delegates excluded; evaluate aggregation under §4.7.1 independently of baseline PQ activation; expand DePIN migration; publish full security audit |
+| **Phase 1: Core Execution & Delegate Guard** | 2027 Q3 – 2028 Q2 | Deploy native PQ verification, `EIP-7702` guard, & **IIP-66** Stage A/B | Hard fork deploying precompile `0x0B`, Type `0x05` (including `IIP-65` sponsor support), and the §4.4 **`EIP-7702` (`0x04`) authorization guard**; activate **IIP-66** `BindCandidateGuard` (`QConGuardHeight`) and dual-signed Roll-DPoS endorsements (`QConDualHeight`) (`XMSS-SHA2_16_192` + `SLH-DSA` epoch checkpoints); front-load `ioTube` 2-of-2 hybrid migration (§6.1.1) |
+| **Phase 2: Hybrid Enforcement** | 2028 Q3 – 2030 Q2 | Make PQ the primary authentication mechanism while retaining compatibility | Soft deadline (2028 Q3): new accounts in official wallets default to PQ-capable; hard deadline (2029 Q3): transactions to PQ-registered accounts MUST use Type `0x05`; consensus transition (2030 Q1 target, `QConPureHeight`): IIP-66 pure-hash PQ-only consensus, ECDSA-only delegates excluded; evaluate aggregation under §4.7.1 independently of baseline PQ activation; expand DePIN migration; publish full security audit |
 | **Phase 3: Legacy Sunset** | 2030 Q3 – 2031 Q4 | Restrict and eventually eliminate classical ECDSA | Soft fork (2030 Q3): legacy types accepted only from senders without a registered PQ key; 18-month grace period with aggressive outreach (automated migration, exchange partnerships, device OTA); iPACT rescue and zkSTARK rescue remain open; **governance vote** on unmigrated accounts (preserve / time-locked freeze / burn) per §14 |
-| **Phase 4: PQ-Native** | 2032 Q1 – 2033 | Complete the transition to PQ-only operation | Hard fork (2032 Q1): legacy ECDSA transactions no longer processed; rescue paths remain for late migrants with valid pre-cutoff iPACTs; remove ECDSA from the critical consensus path (retain `ecrecover` only under the §11 deprecation schedule); evaluate STARK aggregation for execution-layer verification; evaluate emerging PQ algorithms via §4.11; publish final migration report |
+| **Phase 4: PQ-Native** | 2032 Q1 – 2033 | Complete the transition to PQ-only operation | Hard fork (2032 Q1): legacy ECDSA transactions no longer processed; rescue paths remain for late migrants with valid pre-cutoff iPACTs; retain the pure-hash consensus rules already activated at `QConPureHeight` (`ecrecover` follows the §11 deprecation schedule); evaluate STARK aggregation for execution-layer verification; evaluate emerging PQ algorithms via §4.11; publish final migration report |
 
 ### 6.1.1 Bridge (ioTube) Sequencing
 
@@ -881,7 +913,7 @@ Dependencies are tracked per capability and role under §6.5. Before a role acti
 
 The emergency track (§6.2) assumes a decision can be taken and a fork shipped when a break occurs. If a classical/AI break arrives with no warning (§9.2), that may be too slow. The proposed mechanism pre-stages the response:
 
-* **6.4.1 Pre-staged backup credentials (proposed).** User accounts MAY pre-enroll a hash-based backup under an explicit profile. For consensus, bridge and admin roles, a hash-only backup MUST NOT bypass §4.1.4; pre-enrolled recovery MUST comply with §4.11.2. Binding, enrollment time, allowed actions and key availability MUST be tested. A backup is distinct from an iPACT historical-control commitment.
+* **6.4.1 Pre-staged backup credentials (proposed).** User accounts MAY pre-enroll a hash-based backup under an explicit profile. For bridge and high-value admin roles (and any approved non-IIP-66 hybrid role), a hash-only backup MUST NOT bypass the AND policy of §4.1.4; pre-enrolled recovery MUST comply with §4.11.2. IIP-66 consensus follows its pure-SHA-2 candidate-guard recovery rules, with SHAKE-256 (`0x22`, `0x32`) reserved for explicitly activated kernel agility. Binding, enrollment time, allowed actions and key availability MUST be tested. A backup is distinct from an iPACT historical-control commitment.
 * **6.4.2 The crisis switch (proposed).** Any pre-staged switch MUST obey the lifecycle, decision-authentication and activation-boundary requirements of §4.11.1–4.11.3. Disabling an unsafe authorization path does not authorize reactivation of a disabled algorithm or conversion of a mandatory AND bundle to OR. Emergency-control expiry cannot restore a cryptographically disabled path; resumption needs an approved successor policy.
 * **6.4.3 Straggler recovery.** For accounts that did not pre-stage a backup key: (a) mnemonic/seed holders can prove it via the §4.9 Path B circuit; (b) never-signed ("bunker") accounts can recover via the address-binding circuit. A **holding-scaled proof-of-work timer** (difficulty growing over time) has been proposed to let owners outrace an attacker; **this IIP flags it as contested** — after a *public* break the attacker can also compute the key, so the contest reduces to a PoW race whose only owner edge is timing, and scaling difficulty *by holdings* makes large accounts *harder* to rescue, which is backwards from the goal of protecting the largest holders. It SHOULD NOT be adopted without further analysis.
 * **6.4.4 Crisis cadence.** The proposer argues that in a crisis "speed beats decentralization." This IIP records the tradeoff but bounds it: any relaxation of governance norms MUST be (a) pre-specified, (b) time-limited, and (c) subject to post-hoc review (§10), so that crisis powers do not become permanent.
@@ -906,7 +938,7 @@ Each entry MUST include: component/role; chain and contract/address where applic
 
 **Bridge inventory.** Chain names alone are insufficient. A route record MUST identify both endpoints, contract and verifier hashes, assets, committee epoch/threshold, all admin and emergency paths, measured gas/compute limits, and who can authorize and execute upgrades on each chain. Registration in IoTeX's registry does not itself authenticate a foreign-chain key set. Remote verification or committee-root synchronization MUST have its own authenticated specification. Unsupported destinations are blocking dependencies for that route.
 
-**Activation discipline.** PQ verifier/registry development, wallet integration and custody work SHOULD proceed independently of unresolved dormant-asset policy. A sunset or restrictive asset-policy activation MUST wait until its eligibility, notice, failure and recovery consequences are approved. Neither optional aggregation nor an unfinished rescue mechanism is a blanket prerequisite for all PQ infrastructure. Before each affected role activates, its complete authorization encoding, registration/rotation semantics, numeric resource limits, custody gates and retirement boundary MUST be fixed and tested. This includes resolving the draft's illustrative single-key interfaces into a concrete hybrid-bundle encoding and dispatch rule; prose about a bundle does not implement that rule.
+**Activation discipline.** PQ verifier/registry development, wallet integration and custody work SHOULD proceed independently of unresolved dormant-asset policy. A sunset or restrictive asset-policy activation MUST wait until its eligibility, notice, failure and recovery consequences are approved. Neither optional aggregation nor an unfinished rescue mechanism is a blanket prerequisite for all PQ infrastructure. Before each affected role activates, its complete authorization encoding, registration/rotation semantics, numeric resource limits, custody gates and retirement boundary MUST be fixed and tested. This includes finalizing the draft’s illustrative single-key and hybrid-bundle interfaces (§4.5) into a concrete encoding and dispatch rule; interface declarations and prose do not implement that rule.
 
 **Evidence package.** Governance MUST publish the inventory version, gate results, remaining blockers and approved activation heights. Baseline PQ activation and aggregation activation are separate decisions. Any route/role lacking a safe path MUST remain inactive or paused as specified; caps and operational promises MUST NOT substitute for an unmet cryptographic gate.
 
@@ -981,7 +1013,7 @@ Emergency powers (§6.2) are the most contentious part of any PQ migration. This
 * **Transaction Format:** Type `0x05` is additive under EIP-2718; existing types remain valid through Phase 3 (§6).
 * **Address Format:** no address changes are required for existing accounts; PQ keys are bound to existing addresses via the registry. Native-PQ accounts use a domain-separated address derivation (§4.5) that cannot collide with legacy addresses.
 * **Smart Contract Compatibility:** existing contracts do not require redeployment, but contracts performing on-chain signature verification SHOULD adopt the PQ verifier path (§4.12). A migration library (`PQVerifierLib.sol`) is provided.
-* **Delegate Compatibility:** non-upgraded delegates can produce blocks through Phase 2 using ECDSA-only signatures; after the Phase 2 consensus transition, only PQ-capable delegates are in the active set.
+* **Delegate Compatibility:** ECDSA-only consensus authentication is accepted only before `QConDualHeight`; the dual gate requires both classical and IIP-66 PQ authentication, and `QConPureHeight` activates pure-hash consensus (§4.7).
 * **`ecrecover` deprecation (new in this revision).** Retaining `ecrecover` "permanently" is a permanent forgery surface, not a compatibility guarantee. The protocol MUST: (a) publish a deprecation schedule with target deactivation no later than Phase 4 + 2 years; (b) introduce a gas disincentive for `ecrecover`-dependent value paths in Phase 3; and (c) publish a registry of known `ecrecover`-dependent contracts so users can be warned. "Retained for compatibility" MUST NOT be presented as a mitigation.
 
 ## 12. Security Considerations
@@ -1009,8 +1041,9 @@ The network MUST NOT advertise any T-governance-only mechanism as a post-break r
 
 ### 12.3 Side-Channel and Signing-Mode Security
 
-NIST PQC algorithms are susceptible to side-channel attacks (power/EM analysis, fault injection), as documented in the [Baseri et al. STRIDE analysis](https://arxiv.org/pdf/2501.11798). The IoTeX client MUST use constant-time, masked ML-DSA/SLH-DSA implementations from liboqs, and hardware wallets MUST include side-channel protections. In addition:
+NIST PQC algorithms are susceptible to side-channel attacks (power/EM analysis, fault injection), as documented in the [Baseri et al. STRIDE analysis](https://arxiv.org/pdf/2501.11798). The IoTeX client MUST use constant-time, masked ML-DSA/SLH-DSA implementations consistent with §5.1, and hardware wallets MUST include side-channel protections. In addition:
 
+* **Verify-Before-Release (mandatory).** Every SLH-DSA, XMSS, and ML-DSA signer MUST verify each generated signature in memory against the reconstructed message/transcript and intended public key before releasing it. On mismatch, the signer MUST zeroize the generated signature and sensitive temporary signing material and abort without releasing the signature, preventing WOTS+/lattice fault-injection key leakage. An XMSS index consumed by a failed signing attempt MUST NOT be reused. This rule applies to all signing roles, including IIP-65 and IIP-66.
 * Implementations MUST support and SHOULD use FIPS 204 **hedged (randomized)** signing; deterministic signing has a documented fault-attack exposure.
 * During the hybrid window, the legacy ECDSA half MUST use RFC-6979 deterministic nonces (or equivalent); the hybrid is only as strong as its classical half until Phase 4.
 
@@ -1029,7 +1062,7 @@ During the transition, Type `0x05` transactions that include an ECDSA signature 
 
 ### 12.6 Quantum-Safe Consensus Integrity
 
-Consensus PQ-only mode (end of Phase 2, per §6.1) remains required to remove residual dependence on the classical half, but — because the rule requires *both* signatures, not *either* — the hybrid window never weakens the per-attestation requirement below the stronger of the two halves.
+IIP-66 consensus PQ-only mode (`QConPureHeight`, end-of-Phase-2 target per §6.1) remains required to remove residual dependence on the classical half, but — because the rule requires *both* signatures, not *either* — the hybrid window never weakens the per-attestation requirement below the stronger of the two halves.
 
 ### 12.7 DePIN Device Security
 
@@ -1041,7 +1074,7 @@ The bridge is the one component whose compromise is immediately and fully lossy:
 
 ### 12.9 Multi-Assumption Robustness (new in this revision)
 
-For fixed authenticated key bundles, an identical domain-separated message, and correctly enforced AND verification, forging one signature component alone is insufficient to authorize an operation. The mandatory lattice AND hash profile (§4.1.4) diversifies signature assumptions; it does not establish statistical independence or protect against every shared hash failure, key-registration flaw, custody compromise, malicious upgrade, or unsound aggregate proof. No numerical probability of simultaneous failure is asserted. Proof-mediated authorization MUST satisfy §4.7.1; all lifecycle changes MUST satisfy §4.11.1–4.11.3.
+For fixed authenticated key bundles, an identical domain-separated message, and correctly enforced AND verification, forging one signature component alone is insufficient to authorize an operation. The mandatory lattice AND hash profile for bridge/high-value admin and any approved non-IIP-66 hybrid role (§4.1.4) diversifies signature assumptions; it does not establish statistical independence or protect against every shared hash failure, key-registration flaw, custody compromise, malicious upgrade, or unsound aggregate proof. No numerical probability of simultaneous failure is asserted. Proof-mediated authorization MUST satisfy §4.7.1; all lifecycle changes MUST satisfy §4.11.1–4.11.3.
 
 ## 13. Performance Analysis and Gas Economics
 
@@ -1094,12 +1127,12 @@ Several decisions in this IIP are genuinely contentious and MUST be made explici
 | --- | --- | --- |
 | Precompile address | `0x000000000000000000000000000000000000000B` | This IIP |
 | Precompile version byte | `0x01` | This IIP |
-| Domain tags | `IoTeX-PQ-Tx-v1`, `IoTeX-PQ-Register-v1`, `IoTeX-PQ-Consensus-v1`, `IoTeX-PQ-Addr-v1`, `IoTeX-PQ-Bridge-v1` | This IIP |
+| Domain tags | §4.2: `IoTeX-PQ-Tx-v1`, `IoTeX-PQ-Register-v1`, `IoTeX-PQ-Consensus-v1` (smart-contract/checkpoint consumers of `0x0B` only), `IoTeX-PQ-Addr-v1`, `IoTeX-PQ-Bridge-v1`; IIP-65: `qsbDomain`, `IoTeX-PQ-Bucket-*`; IIP-66 §7: `qconDomain`, `IoTeX-PQ-Cand-*`, `IoTeX-PQ-Subtree-Cert-v1`, `IoTeX-PQ-Epoch-Final-v1`, `IoTeX-PQ-Peer-Cert-v1` | This IIP / IIP-65 / IIP-66 |
 | Bridge PQ migration | witness keys, admin multisig, on-chain verifier (§4.14) | ioTube maintainers / governance |
 | Pre-staged backup-key mapping | `address → backup_pq_key` (§6.4) | Governance |
 | Native-PQ address derivation | `keccak256("IoTeX-PQ-Addr-v1" || chain_id || algorithm_id || keccak256(pk))[12:32]` | This IIP |
 | PQ Key Registry address | *(to be specified at deploy)* | Governance |
-| Delegate PQ scheme | **Cross-family hybrid (MUST):** ML-DSA-87 + (SLH-DSA-192s or XMSS) (§4.7, §4.1.4) | This IIP |
+| Delegate PQ scheme | **IIP-66 Pure-Hash Two-Tier:** `SLH-DSA-SHA2-192s` (`0x12`) + volatile `XMSS-SHA2_16_192` (`0x30`) (§4.7, §4.1.4) | This IIP |
 | Hybrid key bundle | `(lattice_id, lattice_pk, hash_id, hash_pk)` bound to one address; both MUST verify (§4.5) | This IIP |
 | iPACT cutoff block | *(to be specified; set as early as possible)* | Governance (§4.10.3) |
 | Re-parameterization risk threshold | 32 bits (proposed) | Governance (§4.11) |
@@ -1127,7 +1160,15 @@ Each vector is a JSON object:
 }
 ```
 
-and one that MUST be rejected once the cap is reached; a **bridge authorization** (`bridge_digest`) vector across two distinct routes that MUST NOT be replayable across routes.
+The normative vector suite MUST include:
+
+* **Active `0x0B` precompile verification:** positive and negative vectors for ML-DSA-65, ML-DSA-87, and SLH-DSA-SHA2-192s, including malformed lengths/encodings, invalid signatures, wrong keys/messages/domains, and rejection of inactive/reserved identifiers.
+* **Type `0x05` envelopes:** valid hybrid and PQ-only transactions, invalid or missing required signatures, wrong chain/nonce/key binding, and invalid legacy fields for the selected mode.
+* **EIP-7702 `0x04` authorization guard:** a sponsored authorization targeting a `PQ-Only` account MUST be rejected/skipped without changing that authority’s code or nonce (§4.4).
+* **`PQKeyRegistry` registration and rotation:** valid and invalid single-scheme and 2-of-2 bundle operations, both proofs of possession, full-bundle transcript binding, atomic rotation, binding-invariant violations, replay, and rejection of missing/invalid components or single-key downgrade attempts.
+* **IIP-66 consensus:** valid and invalid candidate/subtree certificates, volatile XMSS endorsements, hourly SLH-DSA checkpoints, activation-boundary cases, and index exhaustion/restart behavior under the native IIP-66 transcripts.
+* **SP 800-230, if ever activated:** a valid limited-use signature before the cap and one that MUST be rejected once the cap is reached; until activation, reserved identifiers MUST be rejected.
+* **Bridge authorization:** valid `bridge_digest` vectors for two distinct routes, with cross-route replay (including altered chain or contract binding) MUST-reject cases.
 
 
 
@@ -1145,12 +1186,12 @@ To be developed as open-source public goods (repository links MUST be added here
 * **`iotex-pq-depin-sdk`:** DePIN device identity SDK with ML-DSA/SLH-DSA support and the §4.10.6 iPACT refresh semantics.
 * **`PQVerifierLib.sol`:** migration library for contract accounts (§4.12).
 * **`iotex-stark-verifier`:** native FRI/STARK verification precompile (Option 1, §4.9) and the wrapped SP1 Solidity verifier (Option 2).
-* **`iotex-pq-consensus`:** hash-based consensus signing module (SLH-DSA/XMSS) with HSM state management (§4.7).
+* **`iotex-pq-consensus`:** pure-hash consensus signing module with volatile RAM-only XMSS + SLH-DSA per IIP-66 (§4.7).
 * **`iotex-pq-bridge`:** ioTube PQ migration — witness-key signing in the Go relayer, the PQ verification path for the `Transfer Validator`/`MintPool`/`TokenSafe` contracts, and the native FRI/STARK verifier for remote-chain outbound verification (§4.14).
 
 ## 18. Open Questions
 
-1. **Consensus hash scheme:** SLH-DSA-192s (stateless, heavier) or XMSS/leanXMSS (smaller, stateful) as the Phase-1 consensus default for IoTeX's 2.5-second signing frequency? (§4.7)
+1. **Consensus hash scheme — Resolved in Revision 9/10 via IIP-66:** cold SLH-DSA-SHA2-192s roots, volatile XMSS-SHA2_16_192 hot BFT signing, and hourly stateless SLH-DSA checkpoints (§4.7).
 2. **Security-level floor:** is Category 3 the right floor, or should consensus/admin use Category 5 exclusively and user keys stay Category 2 for size? (§4.1.1)
 3. **iPACT cutoff timing:** what is the earliest block at which commitments can be reliably timestamped on both Bitcoin (OpenTimestamps) and IoTeX? (§4.10.3)
 4. **Post-break rescue at scale:** if T-break arrives before mass iPACT commitment, what (if anything) should happen to un-migrated exposed accounts? (§14)
@@ -1158,7 +1199,7 @@ To be developed as open-source public goods (repository links MUST be added here
 6. **Contract-account coverage:** is a protocol-enforced PQ path for multisigs/AA acceptable, or does it violate account-owner autonomy? (§4.12)
 7. **Gas schedule finalization:** which benchmark methodology and hardware define the §4.3 constants?
 8. **Native STARK verifier:** what is the real gas cost and engineering path for a FRI/STARK verification precompile (Option 1), and does it land before T-break? (§4.9, §13.3)
-9. **BLS/IIP-52 interaction:** when does BLS aggregation get superseded, and can the attestation format be made forward-compatible now? (§3.12, §4.7)
+9. **BLS/IIP-52 interaction — Resolved in Revision 10:** mainnet deployed key registration/PoP only; IIP-66 directly supersedes the unactivated BLS block-aggregation path (§3.12, §4.7).
 10. **SP 800-230 activation:** which of the limited-use sets to activate, and for which (device data-signing) roles? (§4.1.2)
 11. **Remote-chain bridge verification:** which chains can host a native FRI/STARK verifier for the bridge's outbound path, and at what gas cost — or must outbound value be capped until then? (§4.14, §12.8)
 12. **Crisis-switch activation rule:** what super-majority and timelock should gate the §6.4 crisis switch, and how is it kept reversible rather than becoming a standing governance weapon?
@@ -1170,6 +1211,14 @@ To be developed as open-source public goods (repository links MUST be added here
 ## 19. Changelog
 
 
+
+### Revision 10 (2026-12-03)
+
+59. **Reconciled consensus policy throughout:** made IIP-66 pure-hash two-tier consensus consistent across the Abstract, comparison, §4.7 activation/bandwidth/aggregation, custody/recovery, parameters, reference implementation, and open questions. Scoped lattice AND hash requirements to bridge/high-value admin and separately approved non-IIP-66 hybrid roles; replaced persistent consensus XMSS/HSM requirements with volatile-only subtree controls.
+60. **Corrected IIP-52 mainnet status (§3.12, §4.7):** Zanzibar shipped `BLSPubKey` registration and `EnforceBLSPoP`; block-signature aggregation was never enabled and is directly superseded by IIP-66.
+61. **Completed algorithm, registry, and domain alignment (§4.1–4.5, §15):** reserved `0x20–0x25` for FIPS 205 SHAKE variants without colliding with SP 800-230; added secondary-key slots and authenticated 2-of-2 registration/rotation interfaces; deferred native transcripts to IIP-65/IIP-66.
+62. **Hardened implementation requirements (§5.1, §12.3):** specified audited deterministic CGO-free pure-Go consensus verification and mandatory Verify-Before-Release for SLH-DSA, XMSS, and ML-DSA.
+63. **Restored §16’s truncated normative test-vector list:** covered precompile verification, transaction modes, EIP-7702 rejection, registry bundles/rotation, IIP-66, limited-use caps, and bridge non-replay. Earlier changelog entries remain historical and are superseded where inconsistent with Revision 10.
 
 ### Revision 9 (2026-12-03)
 
