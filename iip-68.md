@@ -66,6 +66,7 @@ checkpoints are required for the lifecycle authority specified here.
 | Minimum pledged principal | 10,000 IOTX = 10^22 Rau |
 | Minimum lock duration | 1,036,800 blocks |
 | Co-Custody recovery delay in this profile | 7,776,000 consensus seconds (90 × 86,400 s via `ctx.BlockCtx.BlockTimeStamp`) |
+| Post-cancel recovery initiation cooldown | `POST_CANCEL_COOLDOWN = 86,400` consensus seconds (24 hours; bypassed unconditionally by `TIER_3_QUARANTINED`) |
 | Base claim bond | 100 IOTX = 10^20 Rau |
 | Expired bond slashing split | 50% irrecoverable burn (`CONSTITUTIONAL_BURN_SINK`) / 40% bounty supplement (`B_supp`) / 10% sweeper |
 | `CONSTITUTIONAL_BURN_SINK` | `0x000000000000000000000000000000000000dEaD` |
@@ -354,11 +355,11 @@ cannot cancel an OPEN or WON BountyGuard.
 
 | Operation | While OPEN or WON |
 |---|---|
-| UNSTAKE, WITHDRAW, TRANSFER, clear guard, migration, split/merge | Reject |
+| UNSTAKE, WITHDRAW, TRANSFER, `CancelAndTransfer`, clear guard, migration, split/merge | Reject |
 | Candidate activation or endorsement | Reject structurally, as in IIP-65 |
 | CHANGE_CANDIDATE | Allow only under existing owner/guard authority; preserve amounts and bounty |
 | RESTAKE | Allow only while staked and without reducing existing maturity; preserve bounty |
-| ROTATE | Allow with IIP-65 new-key acceptance and generation increment; preserve bounty |
+| ROTATE / `CancelAndRotateOwner` | Allow with IIP-65 new-key / pending-cancel acceptance and generation increment; preserve bounty, P, R, escrow, commitments, and lock L |
 | Funded rewards / reward claim | Preserve normal authorization; affect R only |
 | Deposit | OPEN only, adds pledged principal |
 | Bounty reveal / release | Apply Section 4, without an owner veto |
@@ -399,6 +400,28 @@ live commitments; a WON bounty cannot be recovery-closed and requires RELEASE to
 PAID at or after L. Recovery MUST preserve winner escrow, ordinary maturity and
 native withdrawal-delay rules. Repeated or failed requests MUST NOT reset the
 timer or quarantine history.
+
+**Wartime `W-02` cancel-loop defense (`CancelAndRotateOwner` &
+`POST_CANCEL_COOLDOWN = 86,400` s):** Because `OPEN`/`WON` BountyGuard forbids
+transfer, IIP-65 `CancelAndTransfer` MUST fail atomically while a bounty is
+`OPEN` or `WON`. To defeat alternating `INITIATE`/`CANCEL` liveness griefing by
+a compromised `secp256k1` owner, a healthy `SLH-DSA Guard` (`TIER_2_ANCHOR` at
+execution position, `blockTimestamp < expiresAt`, `irrevocable == false`, and
+`currentQuarantineEpoch == pending.quarantineEpoch`) MAY execute atomic
+**`CancelAndRotateOwner`** in a single snapshot: after checking all shared
+encumbrance predicates, it clears `pending`, rotates `owner` to a clean `PQ_ONLY`
+or unexposed cold address (optionally updating guard / opt-in recovery policy),
+and increments `guardNonce` and `generation` once—without permitting principal
+transfer, unstake, or withdrawal while `OPEN` or `WON`, and preserving the
+bounty's `serial`, `challengeData`, pledged principal `P`, rewards `R`, winner
+escrow `E`, live commitments, and `lockUntilBlock` (`L`). Furthermore, every
+successful healthy `GuardUnbindCancel` or `CancelAndRotateOwner` MUST persist
+`POST_CANCEL_COOLDOWN = 86,400` consensus seconds (`cooldownUntil = blockTimestamp
++ 86,400` via checked timestamp arithmetic, retained across rotations,
+transfers, and tombstones); non-quarantine `INITIATE` MUST reject before
+`cooldownUntil`. If the authorization guard's execution-time tier in
+`CipherRegistry` (`0x670001`) is `TIER_3_QUARANTINED`, `INITIATE` bypasses
+`POST_CANCEL_COOLDOWN` and opt-out unconditionally and sets `irrevocable = true`.
 
 When an OPEN bounty closes at `height >= L` (with zero live commitments after
 bounded pruning) and recovery finalizes, the owner MAY initiate ordinary
@@ -609,6 +632,9 @@ raw second-preimage `6261` succeeds and identical `6162` rejects.
 | No resolution by L+1440 | bounded pruning and close succeeds |
 | Recovery timer elapsed (`timestamp >= expiresAt`) but height<L | recovery close/unstake/withdraw reject |
 | Recovery timer elapsed, height>=L, live commit | recovery close/unstake reject |
+| `CancelAndTransfer` while `OPEN` or `WON` | reject atomically; preserve pending and counters |
+| `CancelAndRotateOwner` while `OPEN` or `WON` | succeed; clear pending, rotate owner, set `86,400`s cooldown, preserve P/R/E/L |
+| Non-quarantine `INITIATE` before / at `86,400`s cooldown (`TIER_3_QUARANTINED` anytime) | reject / accept (quarantine bypasses cooldown with `irrevocable=true`) |
 | 17 old-epoch signatures, same identities reelected | reject |
 | Quarantine challenge after attachment | existing proof accepted; new attachment rejected |
 | Substitute either network ID | commitment mismatch or local target verification failure |
