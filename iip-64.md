@@ -8,12 +8,12 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-05-14
-Updated: 2026-10-21
+Updated: 2026-12-03
 Requires: —
 Replaces: N/A
 ```
 
-> **Editor's revision note (Revision 8, 2026-10-21).** Adds a migration-latency/dependency inventory (§6.5), algorithm retirement and recovery state machines (§4.11.1–4.11.3), aggregation assurance and activation gates (§4.7.1), and custody-readiness gates (§5.4). Cross-family lattice AND hash authorization remains mandatory for consensus, bridge, and admin roles under §4.1.4. Aggregation is a separately gated optimization, not an assumed prerequisite for PQ migration. This remains a Draft; the new gates do not certify unresolved implementation details elsewhere in the proposal.
+> **Editor's revision note (Revision 9, 2026-12-03).** Closes the `IIP-60` Pectra `EIP-7702` (`SetCodeTxType = 0x04`) authorization-tuple bypass against PQ-migrated accounts (§4.4); corrects `EIP-4844` (`0x03` / `0x0a` KZG) trusted-setup exposure and aligns with [`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089) deprecation (§1.2, §2.3, §13.2); fulfills the `IIP-65` post-break `Type 0x05` sponsor-envelope reservation (§4.4); aligns consensus (§4.1.3–4.1.4, §4.7) and Go 1.26 `go-libp2p` `X25519MLKEM768` P2P (§5.2) with **IIP-66** (Pure-Hash Roll-DPoS Consensus, `XMSS-SHA2_16_192` `0x30` + `SLH-DSA-SHA2-192s` `0x12`); bans unnoised Lattice Isomorphism (`LIP`) schemes and algebraic hashes on long-lived roots (§4.1.2); and restores the corrupted Phase 1 row in the §6.1 roadmap table.
 
 ## Abstract
 
@@ -45,7 +45,7 @@ Following the taxonomy from [Google Quantum AI's whitepaper](https://quantumai.g
 
 * **On-Spend Attacks:** These attacks target transactions in the mempool. Although IoTeX's 2.5-second block time is significantly shorter than Bitcoin's 10 minutes, it is still vulnerable to fast-clock CRQCs capable of solving ECDLP in minutes, particularly if the attacker has precomputed the "primed" state that can halve the attack time to ~9 minutes per Google's estimates. Moreover, delegate collusion or adversarial delegate replacement could extend the effective attack window.
 
-* **On-Setup Attacks:** These attacks target fixed public parameters. IoTeX's current protocol does not use trusted setups or pairing-based data availability sampling, making this vector less relevant at present. However, future integration with zk-rollup Layer-2 solutions or verifiable compute systems could introduce this risk.
+* **On-Setup Attacks:** These attacks target fixed public parameters with secret trapdoors. While IoTeX's native staking and Roll-DPoS protocols use no trusted setup, syncing Ethereum Cancun in the Vanuatu upgrade inherited `EIP-4844` blob transactions (`BlobTxType = 0x03`) and the `0x0a` KZG point-evaluation precompile over `BLS12-381` (`crypto/kzg4844`). A CRQC recovering the KZG setup secret $\tau$ breaks KZG binding soundness and allows forged blob proofs. Because IoTeX operates as a monolithic L1 with no production rollup blob-DA dependency, `BlobTxType` (`0x03`) and precompile `0x0a` MUST be deprecated via hard-fork gate ([`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089)), and any future zero-knowledge verifiers MUST use transparent hash-based systems (FRI/BaseFold STARKs over `SHA-256`/`Keccak`) with zero pairing wrappers.
 
 * **Consensus-Layer Attacks:** These attacks target the 24 Roll-DPoS delegates. If a CRQC can derive delegate signing keys, it can produce valid block proposals, attestations, and governance votes, enabling chain reorganizations or protocol manipulation.
 
@@ -127,7 +127,8 @@ The IoTeX components vulnerable to quantum computers are summarized below. "Like
 | **ioTube admin/upgrade keys** | ECDLP via Shor's | At-rest | High | High | **High** |
 | **Keccak-256 addresses** | Grover's (preimage) | Brute-force | Low | High | Low |
 | **SHA-256 (Merkle trees)** | Grover's (collision, BHT) | Collision | Medium | Medium | Medium |
-| **TLS/P2P networking** | ECDH key exchange | Harvest-now | Medium | Medium | Medium |
+| **EIP-4844 KZG (`0x03` / `0x0a`)** | `BLS12-381` discrete-log trapdoor $\tau$ | On-setup soundness break | High | Medium | **Medium–High** *(sunset via `iotex-core#5089`)* |
+| **TLS/P2P networking** | ECDH (`X25519`) & EC `PeerID` | Harvest-now / Eclipse MITM | Medium | Medium | Medium |
 | **Lattice-based primitives (proposed)** | Unknown structure exploitation | AI-accelerated cryptanalysis | Medium | High | **Medium–High** |
 
 The final row is new in this revision and is intentional: per §1.5, lattice-based post-quantum primitives are treated as carrying a *concrete-security* risk (not a break) that must be managed through parameter sizing and agility, which is why §4.1 sets a Category-3 floor and §4.11 defines a re-parameterization trigger.
@@ -289,7 +290,8 @@ This floor is set deliberately above the minimum available, because (a) the hori
 
 * **FN-DSA / FALCON (FIPS 206 draft):** **NOT active in this IIP.** It requires complex floating-point arithmetic and Gaussian sampling, which is unsuitable for IoT devices. The identifier `0x80` is **reserved** to prevent future collision; it MUST NOT be accepted by the precompile until a future IIP activates it.
 * **SQIsign:** compact signatures but immature and computationally expensive; not supported.
-* **XMSS / leanXMSS (stateful hash-based):** stateful, so it requires disciplined per-key state management, but it is the most conservative *and* most size-efficient option for the **consensus** role, where keys are few, professionally operated, and signing is frequent (§4.7). It is supported for consensus (and only consensus) subject to the state-management requirements of §4.7; it is NOT offered to general user wallets, where state-loss risk is unacceptable.
+* **Unnoised / Lattice Isomorphism (`LIP`) schemes (`HAWK`, `BLIP`, `BLS26`) and algebraic prime-field hashes (`Poseidon`, `Poseidon2`, `Rescue`):** **STRICTLY PROHIBITED** for custody, account, and consensus keys. Unnoised rotation lattices suffer severe classical subfield and quantum coset/period attacks, and low-degree $\mathbb{F}_p$ algebraic hashes reintroduce Gröbner-basis and AI-algebraic attack surfaces into otherwise unstructured hash constructions. Hash-based schemes in this IIP, IIP-65, and IIP-66 MUST instantiate exclusively over standard bit-mixing/sponge hashes (`SHA-256`, `SHA-512`, `SHAKE-256` / `Keccak`).
+* **XMSS / leanXMSS (stateful / epoch-scoped hash-based):** stateful if persisted across restarts, but **IIP-66** eliminates persistent-state rollback risk for the **consensus** role by restricting `XMSS-SHA2_16_192` (`0x30`) to short-lived, volatile-only (`mlock`ed RAM) epoch subtrees certified by cold `SLH-DSA-SHA2-192s` (`0x12`) candidate roots (§4.7). It is supported for consensus (and bounded firmware-fenced device telemetry in §4.8), and is **permanently prohibited** for general user wallets.
 
 #### 4.1.3 Canonical Algorithm-Identifier Table
 
@@ -298,30 +300,32 @@ This table is the **single source of truth** for algorithm identifiers and sizes
 | **Algorithm** | **Identifier (uint8)** | **NIST Category** | **Public key (B)** | **Signature (B)** | **OID** | **Status** |
 | --- | --- | --- | --- | --- | --- | --- |
 | ML-DSA-44 | 0x01 | 2 | 1,312 | 2,420 | 2.16.840.1.101.3.4.3.17 | Active (bounded/low-value only) |
-| ML-DSA-65 | 0x02 | 3 | 1,952 | 3,309 | 2.16.840.1.101.3.4.3.18 | Active (default) |
-| ML-DSA-87 | 0x03 | 5 | 2,592 | 4,627 | 2.16.840.1.101.3.4.3.19 | Active (admin; required consensus lattice component) |
+| ML-DSA-65 | 0x02 | 3 | 1,952 | 3,309 | 2.16.840.1.101.3.4.3.18 | Active (default user hot key) |
+| ML-DSA-87 | 0x03 | 5 | 2,592 | 4,627 | 2.16.840.1.101.3.4.3.19 | Active (admin; required half of bridge/admin hybrid) |
 | SLH-DSA-SHA2-128s | 0x10 | 1 | 32 | 7,856 | 2.16.840.1.101.3.4.3.20 | Active (short-lived only) |
 | SLH-DSA-SHA2-128f | 0x11 | 1 | 32 | 17,088 | 2.16.840.1.101.3.4.3.21 | Active (short-lived only) |
-| SLH-DSA-SHA2-192s | 0x12 | 3 | 48 | 16,224 | 2.16.840.1.101.3.4.3.22 | Active (device identity) |
-| SLH-DSA-SHA2-192f | 0x13 | 3 | 48 | 35,664 | 2.16.840.1.101.3.4.3.23 | Active (device identity) |
+| SLH-DSA-SHA2-192s | 0x12 | 3 | 48 | 16,224 | 2.16.840.1.101.3.4.3.22 | Active (IIP-65 bucket/vault guard; IIP-66 consensus root & checkpoints; device identity) |
+| SLH-DSA-SHA2-192f | 0x13 | 3 | 48 | 35,664 | 2.16.840.1.101.3.4.3.23 | Active (device telemetry) |
 | SLH-DSA-SHA2-256s | 0x14 | 5 | 64 | 29,792 | 2.16.840.1.101.3.4.3.24 | Active (optional, max) |
 | SLH-DSA-SHA2-256f | 0x15 | 5 | 64 | 49,856 | 2.16.840.1.101.3.4.3.25 | Active (optional, max) |
 | FN-DSA-512 | 0x80 | (pending FIPS 206) | 897 | 666 | (pending) | **Reserved — not active** |
 | SLH-DSA limited-use (SP 800-230) | 0x16–0x1B | 1/3/5 | (per set) | (smaller; per set) | (pending SP 800-230 final) | **Reserved — not active** |
-| XMSS / leanXMSS (consensus) | 0x30–0x3F | 3/5 | (per params) | (~2–3 KiB; per params) | (RFC 8391 OIDs) | **Reserved pending §4.7 decision** |
+| XMSS-SHA2_16_192 (consensus) | 0x30 | 3 | 52 | 1,636 | 0x0000000E (SP 800-208) | **Active for Roll-DPoS consensus only (IIP-66)** |
+| XMSS / leanXMSS (additional consensus sets) | 0x31–0x3F | 3/5 | (per params) | (~1.6–2.7 KiB) | (SP 800-208 / RFC 8391) | **Reserved for consensus agility (IIP-66)** |
 
 > ML-DSA-65 signature size is **3,309 bytes** (FIPS 204 Table 2), correcting the "3,293 bytes" figure used in Revision 1.
 
-#### 4.1.4 Multi-Assumption (Hybrid-Robust) Signatures
+#### 4.1.4 Multi-Assumption (Hybrid-Robust) and Pure-Hash Core Policy
 
-This IIP distinguishes two hybrids, which MUST NOT be conflated:
+This IIP distinguishes two hybrids alongside pure-hash core constructions:
 
 * **Classical+PQ hybrid (transitional).** A signature requiring *both* a secp256k1 ECDSA signature and one PQ signature (Type `0x05`, Phase 2, §4.4). This protects against a break of *either ECDSA or that single PQ scheme*, but not against a break of both.
-* **Cross-family PQ hybrid (hybrid-robust).** A signature requiring **two PQ signatures from different assumption families** — e.g., ML-DSA (lattice) **and** SLH-DSA (hash). This is robust to a break of either family, including the AI-era scenario in which a *lattice* scheme is the one that falls while hash-based schemes stand.
+* **Cross-family PQ hybrid (hybrid-robust).** A signature requiring **two PQ signatures from different assumption families** — e.g., ML-DSA (lattice) **and** SLH-DSA (hash). This is robust to a break of either family, including the AI-era scenario in which a *lattice* scheme falls while hash-based schemes stand.
+* **Pure-hash core (`SHA-2` / `Keccak` only, IIP-65 & IIP-66).** Because unstructured hash functions (`SHA-256` / `SHA-512` / `Keccak`) are already an irreducible assumption of block hashing and state roots on every blockchain, a pure-hash construction (`SLH-DSA-SHA2-192s` and volatile epoch-scoped `XMSS-SHA2_16_192`) achieves maximal assumption minimality without incurring per-block lattice signature bloat.
 
-As an explicit IoTeX defense-in-depth policy, the following high-value key classes **MUST** use a 2-of-2 lattice AND hash construction. This is a protocol policy choice, not a claim of unanimous cryptographic consensus:
+As an explicit IoTeX defense-in-depth policy:
 
-* **Consensus/delegate keys — MUST.** Each delegate key MUST be a 2-of-2 hybrid of a **hash-based** and a **lattice** scheme (e.g., SLH-DSA-192s or XMSS **and** ML-DSA-87). Both halves MUST verify on every proposal and attestation (§4.7).
+* **Consensus/delegate keys — Pure-Hash Two-Tier (IIP-66, RECOMMENDED) or Cross-Family Hybrid.** Roll-DPoS consensus SHOULD deploy the **IIP-66** pure-hash two-tier architecture (`SLH-DSA-SHA2-192s` cold candidate root + volatile-only `XMSS-SHA2_16_192` BFT endorsements + stateless `SLH-DSA` epoch finality checkpoints, §4.7), which relies solely on `SHA-2` and keeps block endorsements to `29–41 KB/block`. Alternatively, any non-IIP-66 consensus deployment MUST satisfy a 2-of-2 lattice AND hash hybrid (`ML-DSA-87` + `SLH-DSA-192s`/`XMSS`).
 * **Bridge witness and admin/upgrade keys — MUST.** Every ioTube witness key and every contract admin/upgrade key MUST be hybrid-robust (§4.14); the bridge is the highest-value target and cannot tolerate a single-assumption failure.
 * **Smart-contract admin keys — MUST** be hybrid-robust wherever they control high-value contracts; a single-assumption admin key MUST NOT be used for such contracts.
 * **User-transaction keys — MAY** remain single-scheme (ML-DSA-65) where a hybrid's size cost is prohibitive, but SHOULD migrate to a hybrid for large balances.
@@ -438,7 +442,9 @@ Following [EIP-2718](https://eips.ethereum.org/EIPS/eip-2718) (Typed Transaction
 3. **Sender resolution.**
    * **Hybrid mode (Phase 2):** recover the sender from the legacy ECDSA signature via `ecrecover`; the recovered address MUST equal the registry entry's bound address.
    * **PQ-only mode (Phase 4):** the legacy fields are zero-filled and no `ecrecover` is performed. The sender is defined as `registry[pq_public_key].bound_address`. The registry MUST enforce that a `pq_public_key` binds to **exactly one** address (§4.5, binding invariant), so sender resolution is unambiguous.
-4. If all checks pass, the transaction is valid. If the registry shows the sender has an active PQ key and the transaction is a legacy type (`0x00`/`0x01`/`0x02`), validation fails per the Phase 3 rule (§6).
+4. If all checks pass, the transaction is valid. If the registry shows the sender has an active PQ key and the transaction is any legacy ECDSA envelope type (`0x00`/`0x01`/`0x02`/`0x03`/`0x04`, or native legacy staking/execution envelopes), validation fails per the Phase 3 rule (§6).
+5. **Mandatory `EIP-7702` (`SetCodeTxType = 0x04`, IIP-60 Pectra) authorization guard.** In `EIP-7702`, a third-party sponsor can submit a `0x04` transaction carrying inner `authorization_list` tuples signed by another EOA's `secp256k1` key. During state transition, `iotex-core` MUST check `PQKeyRegistry` for every recovered `authority` address in `authorization_list`: if `authority` has an active registered PQ key (or `PQ-Only` enabled), that authorization tuple MUST be rejected/skipped immediately without mutating `authority`'s code or nonce. Without this check, an attacker recovering a migrated account's retired ECDSA key could delegate malicious contract code onto the `PQ-Only` account. At Phase 4 (and under Emergency Track §6.2), ECDSA-signed `0x04` authorization tuples are disabled network-wide.
+6. **Post-break sponsor transport for `IIP-65` bunkers, vaults, and `IIP-66` candidate ops.** Fulfilling the transport reservation in `IIP-65`, `iotex-core` MUST accept Type `0x05` (both Hybrid Mode and Phase 4 / Emergency PQ-Only Mode) as a valid outer sponsor envelope carrying `IIP-65` `GuardedBucketOp`, Co-Custody Vault actions (`iips#93`), and `IIP-66` `GuardedCandidateOp` payloads, ensuring guarded staking buckets and vaults remain operable after legacy ECDSA envelopes are disabled.
 
 > **Binding invariant (normative).** The registry MUST NOT allow the same `(algorithm_id, pq_public_key)` to be bound to more than one IoTeX address, and MUST NOT allow an address to have more than one active PQ key. Violating this invariant enables address-confusion and replay-style attacks.
 
@@ -534,7 +540,7 @@ The defensive posture for currently-safe accounts is specified in §2.6. Normati
 
 IoTeX's Roll-DPoS consensus with 24 delegates simplifies consensus PQ migration compared to Ethereum's ~1 million validators — and, unlike user wallets, it is the one place where a **hash-based scheme is both feasible and preferable**.
 
-Revision 3 made a hash-based scheme the consensus default; **Revision 7 requires a cross-family hybrid (hash + lattice) for consensus keys (§4.1.4), so that a break of either family alone cannot compromise a delegate key.** The lattice half (ML-DSA-87) is therefore a *required component* of the hybrid, not a fallback.
+> **Concrete Roll-DPoS Consensus Specification (IIP-66).** **IIP-66** (*Pure-Hash Post-Quantum Roll-DPoS Consensus and Validator Control Plane*) instantiates this section concretely for IoTeX's 24-delegate Roll-DPoS engine using a **100% pure-hash two-tier design**: each candidate binds a cold `SLH-DSA-SHA2-192s` (`0x12`) root via `BindCandidateGuard` (also locking `operatorAddress`, `rewardAddress`, self-stake buckets, and `IIP-59` reward routing), certifies volatile-only (`mlock`ed RAM, discard-on-restart) `XMSS-SHA2_16_192` (`0x30`, `1,636 B` signature) subtrees for 2.5-second BFT `PROPOSAL`/`LOCK`/`COMMIT` endorsements (`29.0–41.0 KB/block`, `~46 GB/year` pruned), and co-signs hourly stateless `SLH-DSA-SHA2-192s` Epoch Finality Checkpoints (`~3.4 GB/year`). Deploying IIP-66 satisfies all consensus migration requirements of this IIP without introducing lattice assumptions or multi-terabyte annual signature growth; the unaggregated single-tier figures below remain for comparative sizing.
 
 **Signing frequency and the stateful-signature hazard (must be engineered, not assumed).** A common assumption — "signed once per epoch, like Ethereum's lean design" — does **not** hold for IoTeX. At a 2.5-second block time a single delegate may sign on the order of 34,560 times per day (≈ 12.6 million per year). This has two consequences:
 
@@ -817,7 +823,7 @@ All client-side ML-DSA and SLH-DSA code MUST use constant-time, masked implement
 * **Transaction pool:** accept and propagate Type `0x05`; validate both PQ and legacy signatures, and enforce the §12.5 mempool policy, before admission.
 * **Block validation:** verify PQ signatures on proposals and attestations (Phase 2+); reject ECDSA-only blocks after Phase 3 activation.
 * **State management:** integrate PQ Key Registry lookups (including the §4.5 binding invariant) into the transaction-validation pipeline.
-* **P2P networking:** upgrade to PQ-TLS (ML-KEM key encapsulation) for peer connections, following the Open Quantum Safe provider for OpenSSL 3. Note: this protects the *transport*; it is not a substitute for PQ transaction and consensus signatures.
+* **P2P networking:** upgrade `go-libp2p` / `go-p2p` peer connections to Go 1.26 standard-library `TLS 1.3` / `QUIC` hybrid key exchange (`X25519MLKEM768`, phasing out `X25519`-only `Noise`), paired on the 24-delegate validator/sentry mesh with `IIP-66` `SLH-DSA`-signed 24-hour `PEER_CERT` identity certificates and optional rotating 256-bit symmetric PSKs. Note: transport encryption protects against harvest-now-decrypt-later and Eclipse/MITM attacks; it is complementary to, not a substitute for, PQ transaction and consensus signatures.
 * **RPC endpoints:** expose methods for PQ key registration, migration-proof submission, key lookup, and key-exposure status (§4.6).
 
 ### 5.3 Wallet and SDK Modifications
@@ -847,8 +853,8 @@ Before a role is mandated to migrate, the responsible deployment owner MUST publ
 
 | **Phase** | **Time Period** | **Objective** | **Key Deliverables** |
 | --- | --- | --- | --- |
-| **Phase 0: Foundation** | 2026 Q3 – 2027 Q2 | Deploy infrastructure without protocol changes | Publish this IIP and complete review; implement ML-DSA/SLH-DSA in `iotex-core` as an optional module; deploy PQ Key Registry and STARK verifier contracts on mainnet (voluntary registration only); **launch iPACT commitment generation and publish the recommended cutoff** (§4.10); launch TEE proving service; integrate PQ key generation into ioPay (opt-in); formal verification of the PQ precompile; hybrid PQ-TLS; publish DePIN PQ Device Identity Standard; **publish the §2.4 exposure census** |
-all 24 delegates MUST register cross-family hybrid (lattice + hash) keys (§4.7);
+| **Phase 0: Foundation** | 2026 Q3 – 2027 Q2 | Ship immediate pure-hash bunkers, prune unused ECC bloat, & prepare registry | Ship **IIP-65** Bunker Mode (`SLH-DSA-192s` staking guards) and Co-Custody Vaults (`iips#93`); deprecate `EIP-4844` Blob Txs (`0x03`) and `0x0a` KZG ([`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089)); enable Go 1.26 `X25519MLKEM768` on `go-libp2p` TLS 1.3/QUIC; deploy `PQKeyRegistry` and STARK verifier contracts (voluntary registration); **launch iPACT commitment generation** (§4.10); **publish the §2.4 exposure census** |
+| **Phase 1: Core Execution & Delegate Guard** | 2027 Q3 – 2028 Q2 | Deploy native PQ verification, `EIP-7702` guard, & **IIP-66** Stage A/B | Hard fork deploying precompile `0x0B`, Type `0x05` (including `IIP-65` sponsor support), and the §4.4 **`EIP-7702` (`0x04`) authorization guard**; activate **IIP-66** `BindCandidateGuard` and dual-signed Roll-DPoS endorsements (`XMSS-SHA2_16_192` + `SLH-DSA` epoch checkpoints); front-load `ioTube` 2-of-2 hybrid migration (§6.1.1) |
 | **Phase 2: Hybrid Enforcement** | 2028 Q3 – 2030 Q2 | Make PQ the primary authentication mechanism while retaining compatibility | Soft deadline (2028 Q3): new accounts in official wallets default to PQ-capable; hard deadline (2029 Q3): transactions to PQ-registered accounts MUST use Type `0x05`; consensus transition (2030 Q1): PQ-only consensus, ECDSA-only delegates excluded; evaluate aggregation under §4.7.1 independently of baseline PQ activation; expand DePIN migration; publish full security audit |
 | **Phase 3: Legacy Sunset** | 2030 Q3 – 2031 Q4 | Restrict and eventually eliminate classical ECDSA | Soft fork (2030 Q3): legacy types accepted only from senders without a registered PQ key; 18-month grace period with aggressive outreach (automated migration, exchange partnerships, device OTA); iPACT rescue and zkSTARK rescue remain open; **governance vote** on unmigrated accounts (preserve / time-locked freeze / burn) per §14 |
 | **Phase 4: PQ-Native** | 2032 Q1 – 2033 | Complete the transition to PQ-only operation | Hard fork (2032 Q1): legacy ECDSA transactions no longer processed; rescue paths remain for late migrants with valid pre-cutoff iPACTs; remove ECDSA from the critical consensus path (retain `ecrecover` only under the §11 deprecation schedule); evaluate STARK aggregation for execution-layer verification; evaluate emerging PQ algorithms via §4.11; publish final migration report |
@@ -1052,7 +1058,7 @@ For fixed authenticated key bundles, an identical domain-separated message, and 
 
 ### 13.2 Block Size and Throughput Impact
 
-At IoTeX's current parameters, transaction-size growth reduces transactions per block substantially if block-size limits are unchanged. Mitigations: increase the block-size limit (straightforward given the 2.5-second block time and delegate consensus); introduce blob-style data availability for PQ signature data (EIP-4844-style); and implement STARK-based signature aggregation in later phases. Consensus-attestation bandwidth and storage are quantified for each candidate scheme in §4.7 (~757 GB/yr for a stateful hash scheme, ~1.40 TB/yr for ML-DSA-87, ~4.91 TB/yr for SLH-DSA-192s).
+At IoTeX's current parameters, transaction-size growth reduces transactions per block substantially if block-size limits are unchanged. Mitigations: increase the block-size limit appropriately; separate signature witness weight; and evaluate hash-based STARK signature aggregation in later phases (under §4.7.1 gates; pairing-based `EIP-4844` KZG blobs MUST NOT be used and are deprecated per [`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089)). Consensus-attestation bandwidth and storage are reduced to `29–41 KB/block` (`~46 GB/yr` pruned) under the **IIP-66** two-tier pure-hash design (§4.7).
 
 ### 13.3 Gas Cost Comparison
 
@@ -1164,6 +1170,12 @@ To be developed as open-source public goods (repository links MUST be added here
 ## 19. Changelog
 
 
+
+### Revision 9 (2026-12-03)
+
+56. **Closed `EIP-7702` (`SetCodeTxType = 0x04`) bypass (§4.4):** expanded legacy outer transaction rejection to `0x00..0x04` and mandated state-transition rejection of `EIP-7702` `authorization_list` tuples whose recovered `authority` has an active PQ key in `PQKeyRegistry`.
+57. **Corrected `EIP-4844` KZG exposure & deprecated `0x03`/`0x0a` (§1.2, §2.3, §6.1, §13.2):** replaced the inaccurate "no trusted setup" statement, removed the quantum-vulnerable EIP-4844 blob-DA suggestion in §13.2, and aligned with [`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089).
+58. **Aligned with IIP-65 & IIP-66 (§4.1.2–4.1.4, §4.4, §4.7, §5.2, §6.1):** added Type `0x05` post-break sponsor-envelope support for `IIP-65` bunkers/vaults and `IIP-66` candidate ops; allocated `0x30` (`XMSS-SHA2_16_192`, SP 800-208 `OID = 0x0000000E`) and cross-referenced IIP-66 pure-hash Roll-DPoS consensus (`29–41 KB/block`); explicitly prohibited unnoised `LIP` lattices and algebraic hashes (`Poseidon`/`Poseidon2`) on long-lived roots; updated §5.2 P2P to Go 1.26 `go-libp2p` `X25519MLKEM768` + `PEER_CERT`; and restored the broken Phase 1 Markdown table row in §6.1.
 
 ### Revision 8 (2026-10-21)
 
