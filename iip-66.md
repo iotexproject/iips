@@ -981,26 +981,31 @@ snapshot and signing contract:
    not a bypass. Old-epoch attestations expire at the epoch boundary even if the same
    identities recur. Stage changes affecting this profile MUST occur at an epoch boundary.
 
-3. **Stage C signing (`0x0012` pure FIPS 205).** Once Stage C activates `consensusSubRootPK`,
-   each delegate MUST use its snapshot-pinned `consensusSubRootPK` with
-   `quarantineAuthAlgId = 0x0012` (`SLH-DSA-SHA2-192s`) and FIPS 205 **pure**
-   `SLH-DSA-SHA2-192s` over the 32-byte `D`, using the exact **22-byte** ASCII context
+3. **Stage B+ (`QConDualHeight`) signing (`0x0012` pure FIPS 205).** At and after
+   `QConDualHeight` (Stage B), every epoch snapshot MUST select
+   `quarantineAuthAlgId = 0x0012` (`SLH-DSA-SHA2-192s`) and the delegate's authenticated
+   `consensusSubRootPK`. Reject `0x0000` without fallback, including otherwise
+   well-formed attestations created before the boundary. Require at least 17 distinct
+   current members of the 24-member snapshot using FIPS 205 **pure** `SLH-DSA-SHA2-192s`
+   over the 32-byte `D`, using the exact **22-byte** ASCII context
    `IoTeX-PQ-Quarantine-v1` (outer FIPS 205 pure-mode framing begins `0x00 || 0x16 || ctx`).
    Reject hash/prehash mode substitutions and consensus XMSS leaf signatures for this
    backstop. Any successor algorithm requires a separately activated profile.
 
-4. **Pre-Stage-C transitional signing (`0x0000` EIP-191).** Before Stage C activates
-   `consensusSubRootPK` (including `BunkerNet` and Phase I/II / Stages A–B), the snapshot
-   MUST set `quarantineAuthAlgId = 0x0000` (`CLASSICAL_SECP256K1_TRANSITIONAL`,
-   intentionally outside the `0x0001..0xFFFF` PQ `schemeId` range so it shares a single
-   unified `uint16` field with `0x0012 = SLH-DSA-SHA2-192s` without colliding with
-   `0x0001 = ML-DSA-44`). Under this unambiguous EIP-191 profile, signatures MUST
-   authenticate `keccak256(0x19 || ASCII("Ethereum Signed Message:\n32") || D)` (where
-   `\n` denotes the single byte `0x0a`), encoded as `r(32) || s(32) || v(1)` with
-   `v ∈ {27, 28}`, valid nonzero scalars, and low `s`; `ecrecover` MUST match both the
-   pinned classical public key and `operatorAddr`. Bare ECDSA over raw `D` MUST NOT be
-   accepted, and verifiers MUST NOT try both. Stage C removes this transitional authority
-   without fallback.
+4. **Pre-Stage-B (`< QConDualHeight`) transitional signing (`0x0000` EIP-191).** Strictly
+   before `QConDualHeight` (including `BunkerNet` prior to Stage B and Stage A
+   `QConGuardHeight`), the snapshot MUST set `quarantineAuthAlgId = 0x0000`
+   (`CLASSICAL_SECP256K1_TRANSITIONAL`, intentionally outside the `0x0001..0xFFFF` PQ
+   `schemeId` range so it shares a single unified `uint16` field with
+   `0x0012 = SLH-DSA-SHA2-192s` without colliding with `0x0001 = ML-DSA-44`). Under this
+   unambiguous EIP-191 profile, signatures MUST authenticate
+   `keccak256(0x19 || ASCII("Ethereum Signed Message:\n32") || D)` (where `\n` denotes
+   the single byte `0x0a`), encoded as `r(32) || s(32) || v(1)` with `v ∈ {27, 28}`,
+   valid nonzero scalars, and low `s`; `ecrecover` MUST match both the pinned classical
+   public key and `operatorAddr`. Bare ECDSA over raw `D` MUST NOT be accepted, and
+   verifiers MUST NOT try both. `QConDualHeight` (Stage B) removes this transitional
+   authority at the epoch boundary without fallback, installing the new snapshot before
+   executing any transaction at that height.
 
 ### 7. Signed transcripts
 
@@ -1045,10 +1050,11 @@ vector before activation; neither the Mainnet nor Testnet genesis is implied.
 QUARANTINE signs the exact 32-byte `D` (`quarantineDigest`) specified in §6.1 and
 IIP-67 §5.3 (`IoTeX-IIP67-Quarantine-v3`, nine fields binding `evmChainId`,
 `CIPHER_REGISTRY_ADDR`, `schemeId`, `codeHash`, `epoch`, `validatorSetHash`,
-`quarantineNonce`, `deadlineBlock`, and `reasonHash`). At Stage C, each delegate signs
-using its snapshot-pinned `consensusSubRootPK` (`quarantineAuthAlgId = 0x0012`) with
-FIPS 205 pure context `IoTeX-PQ-Quarantine-v1` (22 bytes); before Stage C, the snapshot
-sets `quarantineAuthAlgId = 0x0000` and enforces the §6.1 EIP-191 transitional profile.
+`quarantineNonce`, `deadlineBlock`, and `reasonHash`). At and after `QConDualHeight`
+(Stage B), each delegate signs using its snapshot-pinned `consensusSubRootPK`
+(`quarantineAuthAlgId = 0x0012`) with FIPS 205 pure context `IoTeX-PQ-Quarantine-v1`
+(22 bytes); strictly before `QConDualHeight`, the snapshot sets
+`quarantineAuthAlgId = 0x0000` and enforces the §6.1 EIP-191 transitional profile.
 It MUST NOT replace IIP-67's `uint64` EVM domain with `qconDomain`, and MUST NOT accept
 consensus XMSS leaf signatures or `rootPubKey` role ambiguity.
 Verify against the §6.1 pre-transition `IoTeX-IIP66-EpochValidatorSet-v1` snapshot
@@ -1124,20 +1130,51 @@ TLS 1.3 / QUIC with X25519MLKEM768 and disallow a classical-only Noise fallback
 on those channels. Enabling a Go default is not evidence that a libp2p transport
 actually negotiates it; integration tests MUST inspect the negotiated group
 and reject downgrade attempts. Hybrid KEM is a transport confidentiality layer,
-not an assumption of the consensus signature scheme. Optional rotating
-256-bit PSKs on private validator/sentry tunnels provide another confidentiality
-layer.
+not an assumption of the consensus signature scheme. Private validator↔sentry
+links MUST additionally require independently provisioned, rotating, **256-bit PSKs**
+with no unauthenticated fallback; if the TLS stack cannot combine that PSK gate with
+`X25519MLKEM768`, enforce it in an authenticated outer tunnel before exposing the inner
+handshake. A shared PSK does not replace candidate identity verification.
 
-A PEER_CERT is signed by the candidate's active consensus sub-root and binds
+A `PEER_CERT` is signed by the candidate's active consensus sub-root and binds
 the ephemeral TLS SPKI digest to candidate ID and current generation. Node roles
 are `0 = validator`, `1 = sentry`; sentries receive a certificate from the
 candidate sub-root rather than claiming independent committee membership.
 Require `notBeforeUnix <= now <= notAfterUnix` and a validity interval no longer
 than 86,400 seconds. Wall-clock validity is connection policy only, never block
-validity. Bind proof of possession of the ephemeral key to the live TLS session;
-a certificate copied to another session is insufficient. Reject a stale
-generation and renew/re-authenticate connections on revocation. Legacy libp2p
-PeerID possession alone does not authorize a consensus peer.
+validity. Reject a stale generation, inspect actual SPKI algorithms rather than
+inferring them from `PeerID`, and note that legacy libp2p `PeerID` possession alone
+does not authorize a consensus peer.
+
+Because a classical `Ed25519`/`P-256` TLS `SPKI` key could be extracted within a
+24-hour `PEER_CERT` window under live classical 256-bit ECDLP cryptanalysis, classical
+`CertificateVerify` alone MUST NOT authenticate a consensus peer. After TLS `Finished`
+and before accepting any consensus stream, each endpoint MUST obtain and verify a
+**session-bound PQ `PEER_CERT` leaf**:
+
+```text
+E    = TLS-Exporter("IoTeX-QCon-Session-v1", "", 32)
+Leaf = Encode(version, networkDomain, candidateID, role, generation,
+              peerIdentity, peerRole, SPKI_SHA256, notBefore, notAfter, E)
+```
+
+* `E` MUST use the standard RFC 8446 §7.5 exporter derived from `exporter_master_secret`
+  of the completed `X25519MLKEM768` hybrid handshake key schedule (with explicit empty
+  context `""`), **never** a raw handshake traffic secret or early exporter.
+* `Encode` MUST be canonical, length-delimited, and domain-separated. Each endpoint signs
+  `Leaf` directly once per connection establishment using either an authorized dedicated
+  P2P `XMSS` subtree or pure `SLH-DSA-SHA2-192s` (`0x0012`), adding zero per-packet
+  signature overhead. Any delegated P2P `XMSS` subtree certificate MUST bind candidate,
+  role, generation, scope, and expiry to the active `consensusSubRootPK`, and P2P `XMSS`
+  indices MUST be durably allocated without reuse and kept strictly disjoint from
+  consensus signing indices.
+* The signer MUST derive `E` from its own local TLS connection and MUST NEVER sign an
+  arbitrary exporter submitted by a remote requester. The receiver MUST compare `E` with
+  its local exporter, verify the full PQ chain and current generation/role/expiry, and
+  reject copied leaves from another connection.
+* TLS session resumption MUST require fresh session authentication and fresh
+  `X25519MLKEM768` exchange (zero-RTT consensus authorization is forbidden). Revocation
+  MUST close or re-authenticate existing sessions.
 
 Before expensive verification, enforce authenticated peer quotas, bounded
 message sizes, valid committee membership, and certificate cache limits.
@@ -1318,8 +1355,12 @@ The implementation release MUST publish and pass:
   checkpoints at e+2; footer state commitments; refusal to prune before finality;
   archival replay and authenticated pruned bootstrap.
 * Full-handler gas and full-node timing benchmarks, DoS ceilings with failing
-  actions and cache misses, P2P negotiated-group/downgrade tests, and an external
-  cryptographic and consensus review.
+  actions and cache misses, P2P negotiated-group/downgrade tests (including harvesting
+  a `PEER_CERT` with an unauthenticated dialer, emulating classical SPKI extraction,
+  confirming rejection on a fresh `TLS-Exporter`, testing both validator/sentry roles
+  and resumption, and verifying mandatory private-link 256-bit PSK rejection), Stage-B
+  `QConDualHeight` rejection of `0x0000` classical quarantine backstop signatures, and
+  an external cryptographic and consensus review.
 
 Before assigning activation heights, publish the actual proto field and receipt
 status allocations, confirmed storage tags and Erigon object indices, pinned
@@ -1385,9 +1426,12 @@ only the Python standard library; it is not a cryptographic implementation.
 fencing, aligns `HeaderSigV2` dispatch and footer execution ordering, specifies
 incremental `SMT-256` `epochStateCommitment`, embeds the shared §6.1
 `IoTeX-IIP67-Quarantine-v3` / `IoTeX-IIP66-EpochValidatorSet-v1` snapshot contract
-(Stage C `0x0012` pure FIPS 205 `IoTeX-PQ-Quarantine-v1` and pre-Stage-C `0x0000`
-EIP-191 transition), confirms strict `ECDSA ∧ XMSS` Stage B enforcement, and aligns
-activation with Phase I (Days 1–30 · Dec 2026 — Mainnet Live) of the 100-Day PQAI Sprint.
+(Stage B `QConDualHeight` `0x0012` pure FIPS 205 `IoTeX-PQ-Quarantine-v1` cutoff and
+pre-Stage-B `0x0000` EIP-191 transition), hardens §8 with post-handshake RFC 8446 §7.5
+`TLS-Exporter("IoTeX-QCon-Session-v1", "", 32)` session-bound PQ `PEER_CERT` leaves and
+mandatory 256-bit private-link PSKs, confirms strict `ECDSA ∧ XMSS` Stage B enforcement,
+and aligns activation with Phase I (Days 1–30 · Dec 2026 — Mainnet Live) of the 100-Day
+PQAI Sprint.
 
 **Draft 2 (2026-12-03)** replaces mutable-owner guard indexing with immutable
 candidate IDs, closes control-plane escape hatches, defines all operations and
