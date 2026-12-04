@@ -204,7 +204,7 @@ compatibility with the `uint8` identifiers allocated in `IIP-64` §4.1:
 
 | Range | Authority | Semantics |
 | :--- | :--- | :--- |
-| `0x0000` | Reserved | Invalid / unset secondary slot in `CipherRegistry` (and `CLASSICAL_SECP256K1_TRANSITIONAL` solely in pre-Stage-C `IoTeX-IIP66-EpochValidatorSet-v1` snapshots, §5.3) |
+| `0x0000` | Reserved | Invalid / unset secondary slot in `CipherRegistry` (and `CLASSICAL_SECP256K1_TRANSITIONAL` solely in pre-Stage-B `< QConDualHeight` `IoTeX-IIP66-EpochValidatorSet-v1` snapshots, §5.3) |
 | `0x0001 .. 0x00FF` | Core Protocol IIP | Zero-extended `IIP-64` `uint8` IDs (`SLH-DSA`, `ML-DSA`, `XMSS-SHA2_16_192 = 0x0030`); executed via native Go fast-paths in `0x64000B` |
 | `0x0100 .. 0x7FFF` | On-Chain Governance | Forkless governed `RV64IM` cipher modules (enactable on Mainnet and `BunkerNet` without a hard fork; optionally promoted to native Go fast-paths in later client releases) |
 | `0x8000 .. 0xFFFF` | Permissionless (`BunkerNet` only) | Sequential permissionless registration in `BunkerNet` `CipherRegistry`; MUST reject registration on Mainnet |
@@ -819,25 +819,31 @@ a vote; an ordinary local VaultBroken event is not scheme-wide evidence:
    bypass. Old-epoch attestations expire at the epoch boundary even if the same identities
    recur. Stage changes affecting this profile MUST occur at an epoch boundary.
 
-3. **Stage C signing (`0x0012` pure FIPS 205) and pre-Stage-C transition (`0x0000` EIP-191).**
-   * **Stage C signing:** Each delegate MUST use its snapshot-pinned `consensusSubRootPK`,
-     `quarantineAuthAlgId = 0x0012` (`SLH-DSA-SHA2-192s`), and FIPS 205 **pure**
-     `SLH-DSA-SHA2-192s` over the 32-byte `D`, with the exact **22-byte** ASCII context
-     `IoTeX-PQ-Quarantine-v1` (outer FIPS context framing begins `0x00 || 0x16 || ctx`).
-     Reject hash/prehash mode substitutions and consensus XMSS leaf signatures for this
-     backstop. Any successor algorithm requires a separately activated profile.
-   * **Pre-Stage-C transition:** Before Stage C activates `consensusSubRootPK`, including
-     `BunkerNet` and Phase I/II, the snapshot MUST set `quarantineAuthAlgId = 0x0000`
-     (`CLASSICAL_SECP256K1_TRANSITIONAL`, intentionally outside the `0x0001..0xFFFF` PQ
-     `schemeId` range so it shares a single unified `uint16` field with
-     `0x0012 = SLH-DSA-SHA2-192s` without colliding with `0x0001 = ML-DSA-44`). For an
-     unambiguous EIP-191 profile, signatures MUST authenticate
-     `keccak256(0x19 || ASCII("Ethereum Signed Message:\n32") || D)`, where `\n` denotes
-     the single byte `0x0a`. Encode signatures as `r(32) || s(32) || v(1)`, with
-     `v ∈ {27, 28}`, valid nonzero scalars, and low `s`; recovery MUST match both the
-     pinned public key and `operatorAddr`. Bare ECDSA over `D` MUST NOT be accepted as an
-     alternative in this profile; verifiers MUST NOT try both. Stage C removes this
-     transitional authority without fallback.
+3. **Stage B+ (`QConDualHeight`) signing (`0x0012` pure FIPS 205) and pre-Stage-B transition (`0x0000` EIP-191).**
+   * **Stage B+ (`QConDualHeight`) signing:** At and after `IIP-66` Stage B
+     (`QConDualHeight`), every epoch snapshot MUST select `quarantineAuthAlgId = 0x0012`
+     (`SLH-DSA-SHA2-192s`) and each delegate's authenticated `consensusSubRootPK`.
+     Reject `0x0000` without fallback, including otherwise well-formed attestations
+     created before the boundary. Require at least 17 distinct current members of the
+     24-member snapshot using FIPS 205 **pure** `SLH-DSA-SHA2-192s` over the 32-byte
+     `D`, with the exact **22-byte** ASCII context `IoTeX-PQ-Quarantine-v1` (outer FIPS
+     context framing begins `0x00 || 0x16 || ctx`). Reject hash/prehash mode
+     substitutions and consensus XMSS leaf signatures for this backstop. Any successor
+     algorithm requires a separately activated profile.
+   * **Pre-Stage-B (`< QConDualHeight`) transition:** Strictly before `QConDualHeight`
+     (including `BunkerNet` prior to Stage B and Stage A `QConGuardHeight`), the
+     snapshot MUST set `quarantineAuthAlgId = 0x0000` (`CLASSICAL_SECP256K1_TRANSITIONAL`,
+     intentionally outside the `0x0001..0xFFFF` PQ `schemeId` range so it shares a
+     single unified `uint16` field with `0x0012 = SLH-DSA-SHA2-192s` without colliding
+     with `0x0001 = ML-DSA-44`). For an unambiguous EIP-191 profile, signatures MUST
+     authenticate `keccak256(0x19 || ASCII("Ethereum Signed Message:\n32") || D)`, where
+     `\n` denotes the single byte `0x0a`. Encode signatures as `r(32) || s(32) || v(1)`,
+     with `v ∈ {27, 28}`, valid nonzero scalars, and low `s`; recovery MUST match both
+     the pinned public key and `operatorAddr`. Bare ECDSA over `D` MUST NOT be accepted
+     as an alternative in this profile; verifiers MUST NOT try both. `QConDualHeight`
+     (Stage B) removes this transitional authority at the epoch boundary without
+     fallback, installing the new snapshot before executing any transaction at that
+     height.
 
 4. **Atomic execution and invariants.** Verify every signature against the same
    pre-transition snapshot and transition immediately to `TIER_3_QUARANTINED`. Reject
@@ -1137,8 +1143,8 @@ Implementations MUST pass these normative conformance cases before activation:
   promotion with a narrow veto. Preserve locked awards and last-anchor dispatch;
   align IIP-64 dispatch prose with `0x64000B`; align `§5.3` with the shared
   `IIP-66 §6.1` `IoTeX-IIP67-Quarantine-v3` / `IoTeX-IIP66-EpochValidatorSet-v1`
-  snapshot contract (`0x0000` EIP-191 pre-Stage-C and `0x0012` FIPS 205
-  `IoTeX-PQ-Quarantine-v1` at Stage C); incorporate `NARROW_SCHEME`, `WIRE_COMPATIBILITY`,
+  snapshot contract (`0x0000` EIP-191 strictly pre-Stage-B and `0x0012` FIPS 205
+  `IoTeX-PQ-Quarantine-v1` at and after `IIP-66` Stage B `QConDualHeight`); incorporate `NARROW_SCHEME`, `WIRE_COMPATIBILITY`,
   `TIER_TIME`, and capability-intersection clauses; specify irrecoverable anti-Sybil
   burn to `CONSTITUTIONAL_BURN_SINK = 0x000000000000000000000000000000000000dEaD`
   (100% vetoed `PROMOTION_BOND`s, 90% expired canary commits, 50%/40%/10% expired
