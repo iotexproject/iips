@@ -7,7 +7,7 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-12-03
-Requires: 52, 59, 61, 65
+Requires: 52, 59, 61, 65, 67
 ```
 
 ## Simple Summary
@@ -69,15 +69,30 @@ changes require a new version and preserve historical replay.
 
 `QConGuardHeight < QConDualHeight < QConPureHeight` are governance-assigned new
 fork heights, not changes to existing named forks. Dual and Pure heights MUST
-be epoch boundaries. Before activation, the implementation MUST demonstrate a
+be epoch boundaries. Within the **100-Day End-to-End PQAI Sprint (`Dec 2026 – March 2027`)**,
+`IIP-66` Pure-Hash Consensus & P2P Hardening targets **Phase I (Days 1–30 · Dec 2026 — Mainnet Live)**
+deployment (`QConGuardHeight` and `QConDualHeight` / Stage B activation, with Stage C `QConPureHeight`
+gating once full committee readiness is verified), preceding Phase II (`IIP-67` `BunkerNet`, Jan 2027),
+Phase III (`IIP-65` & `IIP-68`, Feb 2027), and Phase IV (`IIP-64` PQAI Accounts, By March 2027).
+Before activation, the implementation MUST demonstrate a
 full eligible committee and pass the release gates in §11. Insufficient eligible
 candidates MUST NOT cause a fallback to unguarded delegates.
 
 | Stage | Rules |
 |---|---|
 | A: `QConGuardHeight` | Enable candidate guards, guarded operations, certificate registration, and the shared mutation layer. Classical consensus remains unchanged. |
-| B: `QConDualHeight` | Require both secp256k1 and XMSS for votes and proposals, and a PQ mint witness. Enable epoch checkpoints. Filter `Proposers` / `Delegates` by active guard and non-empty PoP-verified consensus sub-root, in addition to existing IIP-61 eligibility. |
+| B: `QConDualHeight` | **Phase I (Days 1–30 · Dec 2026 — Mainnet Live):** Require strict `ECDSA ∧ XMSS` (**AND** logic, never `OR` or single-leg fallback) for votes and proposals, and a PQ mint witness. Enable epoch checkpoints. Filter `Proposers` / `Delegates` by active guard and non-empty PoP-verified consensus sub-root, in addition to existing IIP-61 eligibility. |
 | C: `QConPureHeight` | Require PQ headers, votes, and proposals exclusively. Retire BLS registration and `EnforceBLSPoP` requirements; retain all existing proto/state fields and historical validation. Require new `CandidateRegister` to atomically bind a guard, using the same BIND checks after computing its immutable ID. |
+
+At each Dual/Pure activation boundary the parent-state elected committee MUST
+contain exactly 24 eligible distinct candidates with valid sub-root PoP,
+usable certificates and unquarantined anchor algorithms. Quorum remains 17;
+filtering MUST NOT shrink its denominator. If readiness fails before heights
+are assigned, postpone activation. Once a height is assigned, insufficient
+membership MUST halt at the gate, never silently change the fork schedule.
+IIP-61 scheduled exits MUST be applied before checking the next committee;
+`lastExitEpoch` and REQUEST/CONFIRM timing MUST retain their existing meanings.
+A guard MUST NOT accelerate an exit or keep an exited delegate eligible.
 
 `Candidate.GetIdentifier().Bytes()` is `candidateID(20)`. In
 `action/protocol/staking/candidate.go`, a legacy candidate without `Identifier`
@@ -121,10 +136,30 @@ xmssSignature = uint32(leafIndex) || r(24) || sig_ots(1224) || auth_path(384)
 ```
 
 Reject an incorrect OID, an index outside `[0, 65535]`, or inconsistent outer
-and inner indices. Unknown algorithm IDs—including the IIP-64 §4.1.3 agility
-reservations `0x14` (`SLH-DSA-SHA2-256s`), `0x22` (`SLH-DSA-SHAKE-192s`),
-`0x31` (`XMSS-SHA2_16_256`), and `0x32` (`XMSS-SHAKE256_16_192`)—MUST be
-rejected under `ParamsV1`. Algebraic hashes such as Poseidon, Poseidon2,
+and inner indices. Unknown or unactivated algorithm IDs MUST be rejected under `ParamsV1`.
+At IIP-67 activation, every consensus verification MUST consult the historical
+parent-state `CipherRegistry` at `0x0000000000000000000000000000000000670001`.
+Require `algID <= 65535` before converting to `uint16(algID)`; existing uint32
+wire fields MUST NOT be narrowed or truncated. Standalone authority requires
+`TIER_2_ANCHOR`. `TIER_1_COMBINER` requires both signatures in a versioned AND
+bundle with an unquarantined anchor; it MUST NOT authorize alone. This draft's
+single-signature layouts MUST reject combiner use until that bundle is specified.
+`TIER_3_QUARANTINED`, unregistered, shadow and non-anchor active schemes MUST
+NOT authorize new IIP-66 consensus messages. Historical replay uses historical
+tiers. A tier change in block H applies to consensus witnesses at H+1.
+
+Governance MAY activate `0x0022` (`SLH-DSA-SHAKE-192s`) and `0x0032`
+(`XMSS-SHAKE256_16_192`) as backup anchors only after parameter/OID, encoding,
+known-answer, resource-bound and tier activation vectors are published. Their
+192-bit profiles retain the 48/16224 and 52/1636 byte key/signature sizes;
+algorithm dispatch MUST select the governed SHAKE-256 implementation, never
+reinterpret a SHA2 key or signature. The SHA2 XMSS OID applies only to 0x0030.
+All hard-coded 0x12/0x30 acceptance checks in this IIP mean the selected,
+activated role-compatible anchor after that governance transition. Other
+parameter sizes require a new version. A quarantine MUST leave a surviving
+anchor; affected validators MUST rotate using independently pre-authorized
+backup authority. It MUST NOT permit a compromised key to create its own
+replacement authority. Algebraic hashes such as Poseidon, Poseidon2,
 Rescue, and Monolith MUST NOT replace the specified hash functions.
 
 Every signer MUST verify its generated signature against the reconstructed
@@ -169,10 +204,15 @@ All records below live in `state.StakingNamespace`:
 | `_consensusCursor = 16` | `candidateID(20)` | `ConsensusCursor` |
 | `_epochCheckpoint = 17` | `uint64(epochNum)` | `StoredEpochCheckpoint` |
 
-These explicit tags MUST be confirmed against the merged namespace registry
-before activation. Tags 0–5 are used in `protocol.go`; 6–8 are already used by
-contract staking / copy-on-write; 9–12 are used or proposed by IIP-65 / iips#93.
-Do not allocate by appending to an unrelated `iota` enumeration.
+The namespace allocation is: 0 `_const`, 1 `_bucket`, 2 `_voterIndex`, 3
+`_candIndex`, 4 `_endorsement`, and 5 `_candidateRewardSnapshot` in
+`protocol.go`; 6 `LSDVoterIndexPrefix`; 7 `ControlPrefix`; 8 `EntryPrefix`; 9 `_bucketGuard`;
+10–12 reserved pending the merged IIP-65 / iips#93 registry; 13 unassigned and
+reserved by this integration; 14–17 the four records above. No reservation is
+a claim that a record is implemented. The integration MUST publish the complete
+merged map and reject collisions before activation. It MUST NOT allocate by
+appending to an unrelated `iota` enumeration. Each of 14–17 MUST receive its own
+`RegisterObjectStorage` object index and canonical logical-export adapter.
 
 ```protobuf
 message CandidateGuardRecord {
@@ -437,6 +477,16 @@ commission conversion MUST be pinned in the integration release and tested
 against deployed bytecode. Until this boundary is implemented, Stage A cannot
 claim locked IIP-59 routing and MUST NOT activate this version.
 
+`FreezeCandidateRewardSnapshots` in `poll_snapshot.go` MUST resolve locked
+`BlockCommissionBasisPoints` and `EpochCommissionBasisPoints` from
+`CandidateGuardRecord.routing`, not `delegateProfileReader`'s mutable contract
+profile. Snapshot `TotalWeight`, `FreezeHeight`, and `SelfStakeBucketIdx` using
+the existing era-boundary rules. Locked routing MUST NOT freeze vote weight or
+self-stake state. Block, epoch and auto-deposit readers MUST share the same
+candidate-ID routing resolution. A guarded update after a freeze affects the
+next applicable snapshot, never rewrites an already frozen era. Rollback MUST
+restore both snapshot and guard effects atomically.
+
 #### 3.6 Web3 envelope
 
 The following Solidity signatures use standard ABI encoding at the native
@@ -548,6 +598,44 @@ signing-state rules before resuming. This applies to minting, proposing and
 voting; a new certificate never resets a consensus signing decision. Persistent
 public signing decisions are allowed and distinct from XMSS leaf state.
 
+Before secret-key use for every `HEADER_MINT`, `ROUND_PROPOSAL`, and vote,
+the signer MUST synchronously commit a public pre-sign reservation to
+`eManagerDB`: candidate ID, generation, height, round, kind, document hash,
+certificate ID and maximum signed height. A failed durable write MUST abort
+signing. A reservation without a completed signature MUST remain consumed;
+only a retained identical signature may be retransmitted. The reservation MUST
+preserve lock and round rules across certificate changes. It MUST NOT contain
+private seeds or a recoverable private leaf counter. Presence of an older
+`_signedVotesKey` alone MUST NOT establish current signing-state knowledge.
+
+On restart, `onChainOrPersistedWatermark` is the maximum authenticated finalized
+height and durable local pre-sign height for that candidate. If
+`tip < onChainOrPersistedWatermark`, synchronize without signing through that
+watermark. Choose `subtreeSeq` strictly above the maximum of local public
+reservations, registered sequences, `ConsensusCursor.highestSubtreeSeq`, and
+`minSubtreeSeqFloor`; checked overflow MUST abstain. A new sequence MUST NOT
+clear any BFT lock or signing reservation. Restore detection MUST use an
+independent monotonic public journal or an authenticated synchronization source;
+a restored disk cannot attest to its own freshness. With unknown signing
+history, synchronize to a finalized epoch beyond the last possible signing
+epoch, abstain through its terminal height, and resume only at the next epoch
+with fresh authority. If that horizon cannot be authenticated, remain stopped.
+A short round delay at a restored old tip is insufficient.
+
+Apply these rules independently to every local candidate. The existing
+`3*(n-len(mine)) > 2*n` process-level check MUST NOT waive abstention for any
+candidate, including when `len(mine) >= 8` for n=24.
+
+At Stage B and later, `prepareNextProposal` MUST either use `disablePremint`
+or assemble only an unsigned core until the parent's finalization inputs and
+local signing horizon are known. It MUST NOT allocate a leaf or emit a mint
+signature asynchronously for the next height. `CachedMintedBlk` MUST be
+discarded when its certID is absent from live volatile signer state, or its
+parent finalization, generation, epoch window or signing context is stale.
+Retained historical signed headers remain independently verifiable. An older
+mint leaf MUST NOT be compared with a later COMMIT cursor; newly signed COMMIT
+leaves MUST advance that cursor. No cached object may revive a retired tree.
+
 Live-memory snapshots, active-active clones and restoring signer RAM are
 forbidden. Detect VM-generation changes before signing where supported; retire
 all trees and re-enter startup synchronization/abstention on change. Without
@@ -576,10 +664,17 @@ field-number allocations are a release gate (§11).
 | `msgKind` | Signer and `documentHash` |
 |---|---|
 | `0x10 HEADER_MINT` | Original minting proposer; `B.HashHeaderCore()` (32-byte BLAKE2b-256). Signed once. |
-| `0x11 ROUND_PROPOSAL` | Designated proposer for `(height, round)`; `SHA-256(B.HashBlock()(32) || polDigest(32))`. |
+| `0x11 ROUND_PROPOSAL` | Designated proposer for `(height, round)`; `SHA-256(B.HashBlock()(32) || uint8(polMode) || polDigest(32))`. |
 | `0x00 PROPOSAL_VOTE` | Committee member; `B.HashBlock()(32)` directly. |
 | `0x01 LOCK_VOTE` | Committee member; `B.HashBlock()(32)` directly. |
 | `0x02 COMMIT_VOTE` | Committee member; `B.HashBlock()(32)` directly. |
+
+`NIL_DOCUMENT_HASH = 0^32` represents the legacy zero-byte empty-block hash
+solely for `PROPOSAL_VOTE 0x00` and `LOCK_VOTE 0x01` timeout votes. An empty
+wire vote MUST be mapped to this fixed 32-byte transcript value. COMMIT votes,
+HEADER_MINT, and real block hashes MUST NOT use this sentinel; a real hash
+collision with the sentinel MUST be rejected. Empty timeout votes do not mint
+or finalize a block.
 
 For HEADER_MINT, `height` is the core height, `timestampNano` equals the core
 mint timestamp, and `round` is the mint round derived from that timestamp by
@@ -591,7 +686,9 @@ non-representable timestamps and round overflow are invalid.
 In Stage B, `BlockHeader.ProducerPubkey` and `.Signature` retain the legacy
 65-byte secp256k1 public key and signature. The PQ HEADER_MINT endorsement
 travels in `BlockProposal` and `BlockFooter`. Its candidate ID MUST map to the
-same original operator in the epoch snapshot. Both signatures must verify.
+same original operator in the epoch snapshot. Strict **`ECDSA ∧ XMSS` (`AND` logic,
+never `OR`)** applies: BOTH signatures MUST verify for every Stage B header,
+proposal, and vote; missing or failing either leg MUST reject.
 
 In Stage C, `BlockHeader.ProducerPubkey` contains `candidateID(20)` and
 `.Signature` contains `HeaderSigV2`. Dispatch by fork height and exact length;
@@ -616,16 +713,27 @@ bytes, the mint signature and `B.HashBlock()` so r0 lock evidence remains valid.
 Only the outer ROUND_PROPOSAL endorsement changes. This is the path implemented
 by `ProofOfLock` and `round.Block(HashOfBlockInLock())` in `rolldposctx.go`.
 
-For a fresh mint, `polDigest = 0^32` and the proof is empty. For a locked
-re-proposal, validate the proof first using the existing proof-of-lock quorum
-semantics: a single-round PROPOSAL quorum, possibly complemented by COMMIT
+`ROUND_PROPOSAL` carries an explicit one-byte `polMode`: `0x00 = NONE`,
+`0x01 = LOCK_QUORUM`, `0x02 = UNLOCK_QUORUM`; unknown modes are invalid.
+For a fresh mint without a proof, mode is NONE, `polDigest = 0^32`, and the
+proof MUST be empty. NONE MUST NOT bypass a receiver's existing lock rules.
+For a locked re-proposal use LOCK_QUORUM and validate the proof first using
+the existing proof-of-lock quorum semantics: a single-round PROPOSAL quorum, possibly complemented by COMMIT
 votes, or a COMMIT quorum; LOCK votes alone are not a transferable proof.
 All refer to X, and the proof round precedes the new proposal round except the
 already-decided COMMIT case. Count distinct candidates, never signatures.
+For UNLOCK_QUORUM, require at least 17 distinct epoch committee candidates'
+PROPOSAL_VOTE signatures for NIL_DOCUMENT_HASH, at this height and one
+`pouRound` strictly before the proposal round. Apply `verifyProofOfUnlock`'s
+lock-release round checks; a proof older than the applicable lock MUST NOT
+release it. The freshly minted block carries this `proofOfUnlock`; its real
+hash need not equal the NIL votes' document. LOCK or COMMIT votes MUST NOT
+substitute for these empty PROPOSAL votes. A proof and mode mismatch is invalid.
+
 Then encode:
 
 ```
-polDigest = SHA-256(uint32(tupleCount)
+polDigest = SHA-256(uint8(polMode) || uint32(tupleCount)
           || concat_sorted(candidateID(20) || certID(32) || uint32(leafIndex)))
 ```
 
@@ -635,13 +743,25 @@ including its height, round and kind. The proof accompanies the proposal; the
 digest is not a substitute for verifying it. This fixed encoding never uses
 legacy proposal/vote protobuf hashes.
 
+`LoadFromBlockHeaderProto` MUST dispatch on validated fork height before
+`crypto.BytesToPublicKey`: decode historical/Stage B headers using the legacy
+path; retain exact raw candidate-ID and HeaderSigV2 bytes in Stage C. Unknown
+lengths and mixed forms MUST fail. `Header.VerifySignature()` MUST be split
+into legacy verification and a context-aware PQ path receiving parent guard,
+certificate and epoch committee state. A nil `pubkey` alone MUST NOT reject a
+valid Stage C header, and MUST NOT imply successful verification. Block sync,
+consensus validation, footer decoding and producer resolution MUST use this
+same dispatch. Round-trip encoding MUST preserve the original header hash;
+pruned records MUST never enter the full-header verification path.
+
 #### 5.2 Verification, cursors and slashable evidence
 
 Check lengths, kind, height/round, epoch membership, designated proposer where
 applicable, certificate availability, generation/floor/window, mirrored sequence,
 and leaf index before XMSS verification. Verify over VOTE_MSG (§7), not a legacy
-vote hash. Stage B additionally verifies the corresponding classical message
-and identity. Quorums require `floor(2*N/3)+1` distinct active candidate IDs:
+vote hash. Stage B enforces strict **`ECDSA ∧ XMSS` (`AND` logic, never `OR`)**,
+additionally verifying the corresponding classical message and identity and rejecting
+whenever either signature fails. Quorums require `floor(2*N/3)+1` distinct active candidate IDs:
 17 for a 24-member committee.
 
 For newly finalized COMMIT endorsements, a candidate's cursor must advance:
@@ -686,6 +806,29 @@ already commits to its cursor effects. Finalization inputs are retained for
 replay and covered by the checkpointed history. Fork-specific tests MUST cover
 both storage backends and avoid using post-commit arrival order as state input.
 
+For block H execution, both live consensus and block sync MUST perform the
+following ordered transition in one rollback-capable state snapshot:
+
+1. Authenticate the retained parent H-1 finalization package against H-2 state
+   and the H-1 committee. Canonicalize certificates by `(candidateID, certID)`
+   and COMMIT entries by candidate ID; reject duplicate candidates, conflicting
+   same-sequence certificates, unreferenced certificates and invalid cursors.
+2. Install commit-only parent certificates and advance each parent's COMMIT
+   cursor once. These writes precede H's actions. Do not reapply them on retry.
+3. Resolve H's mint/proof inline certificates against this parent state; check
+   generation, reservation collisions and references before installing the
+   canonical, deduplicated set. Apply H's selected checkpoint pre-execution
+   writes, then H's ordered actions, then compute H's DeltaStateDigest.
+4. Persist the finalization package, state writes and block atomically. On
+   failure revert all effects. H's own final COMMIT cursors wait for H+1.
+
+The retained package MUST be supplied with sync data before H is executed;
+missing data requires fetching, not guessing from gossip. Once H commits to
+its parent's finalization effects, an alternate H-1 quorum is acceptable only
+if it produces identical canonical state effects. A different package MUST
+NOT be substituted silently. This rule does not require globally unique
+quorum subsets.
+
 ### 6. Epoch finality checkpoints and pruning
 
 Let `H_e = EpochStartHeight(e+1) - 1`. Commit H_e through normal XMSS BFT first.
@@ -707,21 +850,60 @@ delay; lack of a checkpoint halts progress rather than relaxing finality.
 
 ```
 EpochFinalityCheckpoint = uint64(epochNum) || uint64(terminalHeight)
-                       || terminalBlockHash(32) || stateRoot(32)
+                       || terminalBlockHash(32) || epochStateCommitment(32)
                        || nextEpochCommitteeRoot(32) || uint32(signerCount)
                        || concat_sorted(candidateID(20) || uint64(generation)
                                         || slhSignature(16224))
 ```
 
-Require the exact terminal height/hash, the authenticated global state root
-obtained by executing that terminal block (not `Header.DeltaStateDigest`), and
-the next committee from H_e+1. The integration MUST expose and independently
-verify that state root on both backends. The next committee root is
+Require the exact terminal height/hash, `epochStateCommitment` defined below,
+and the next committee from H_e+1. A backend's native commitment root or
+`Header.DeltaStateDigest` MUST NOT substitute for epochStateCommitment.
+The next committee root is
 `SHA-256(uint32(count) || concat(entries))`, where entries follow the canonical
 poll/proposer order and each is
 `candidateID(20) || operator(20) || reward(20) || bool(RewardAddressUpdated)
 || uint64(generation) || uint32(subRootAlgID) || bytes(consensusSubRootPK)`.
 That order commits to scheduling as well as membership.
+
+`epochStateCommitment` is the backend-independent logical state after executing
+H_e, including H_e-1 finalization inputs but excluding H_e's own COMMIT cursor
+updates and the H_e+1 poll. Archive this view before applying H_e finalization.
+Export every consensus state record as `(namespace, key, value)` with canonical
+logical bytes. Sort by raw `(namespace, key)` lexicographic order; reject
+duplicate keys. Absence emits no record; a present empty value emits a record.
+The commitment is:
+
+```
+epochStateCommitment = SHA-256("IoTeX-PQ-Epoch-State-v1" || uint64(recordCount)
+                     || concat_sorted(bytes(namespace) || bytes(key) || bytes(value)))
+```
+
+The integration MUST pin an exhaustive versioned export manifest for accounts,
+contract code/storage, staking, poll, rewarding and all protocol state. Both
+backends MUST map identical logical values to identical bytes. Exclude caches,
+local signing journals, physical trie nodes and derived database indices; no
+consensus record may be omitted. Erigon's synthetic ObjectStorageRegistry
+contracts MUST be decoded into their native logical records exactly once,
+not hashed again as extra EVM state. Genuine EVM contracts remain included.
+Every new record type requires `RegisterObjectStorage` plus a reversible
+logical export adapter; namespace registration alone is insufficient. Missing
+adapters or export errors MUST abort checkpoint construction. The manifest,
+full export and independent recomputation vectors MUST be published before
+activation. Streaming the canonical encoding is permitted for small-state fixtures; for
+Mainnet scale, `ParamsV1` implementations SHOULD maintain `epochStateCommitment`
+incrementally in `O(|writes|)` per block as a canonical 256-bit binary SHA-256
+Sparse Merkle Tree (`SMT-256`, leaf key `SHA-256("IoTeX-PQ-SMT-Key-v1" ||
+bytes(namespace) || bytes(key))`, leaf value `SHA-256("IoTeX-PQ-SMT-Val-v1" ||
+bytes(value))`) seeded from the canonical logical export at `QConDualHeight` and
+updated identically from each block's logical `WorkingSet` write queue on both
+`stateDB` and `Erigon`, providing both zero hourly full-scan latency and
+succinct `<= 8 KiB` Merkle proofs for pruned bootstrap (the exact profile MUST
+be pinned in `ParamsV1` before activation).
+
+Mixed stateDB/Erigon committees MUST obtain at least 17 identical checkpoint
+transcripts out of 24 before the epoch e+2 gate. Different native backend roots
+MUST NOT create two checkpoint domains or lower the quorum threshold.
 
 Signers are sorted by candidate ID, with one entry per candidate, and count
 between 17 and 24. There can be different valid quorum subsets; canonical means
@@ -746,6 +928,80 @@ nodes retain originals for full replay. Pruned bootstrap needs a trusted or
 independently authenticated checkpoint and state commitment; this IIP does not
 make missing historical signatures independently verifiable.
 
+#### 6.1 Epoch-Start Quarantine Snapshot & Shared IIP-67 Backstop Contract
+
+To anchor IIP-67 §5.3's emergency circuit breaker (`quarantineScheme`) deterministically
+across Mainnet and `BunkerNet`, IIP-66 and IIP-67 share the following byte-identical
+snapshot and signing contract:
+
+1. **Nine-field `IoTeX-IIP67-Quarantine-v3` digest.** Seven action fields (scheme,
+   code hash, epoch, validator-set hash, nonce, deadline, and reason hash) plus two
+   deployment-domain fields (`evmChainId` and `CIPHER_REGISTRY_ADDR`) follow the literal
+   ASCII tag without a NUL terminator or ABI padding:
+
+   ```text
+   D = SHA256("IoTeX-IIP67-Quarantine-v3"
+       || uint64_be(evmChainId) || bytes20(CIPHER_REGISTRY_ADDR)
+       || uint16_be(schemeId) || bytes32(codeHash)
+       || uint64_be(epoch) || bytes32(validatorSetHash)
+       || uint64_be(quarantineNonce) || uint64_be(deadlineBlock)
+       || bytes32(reasonHash))
+   ```
+
+   The executing `CipherRegistry` MUST require its own `evmChainId` and address, the
+   immutable `codeHash`, the current epoch and snapshot `validatorSetHash`, the next
+   valid per-scheme `quarantineNonce`, and `block.number <= deadlineBlock`; reject
+   duplicates, nonmembers, and stale fields; require at least 17 distinct identities from
+   exactly 24 active delegates; and increment `quarantineNonce` atomically on success.
+   Verify all signers against the same pre-transition snapshot, enforce terminal
+   quarantine, and preserve the last usable anchor. New actions MUST NOT accept the v1 digest.
+
+2. **Epoch-start snapshot and `validatorSetHash`.** Install an authenticated epoch-start
+   identity, key, and activation-stage snapshot before the epoch's first transaction.
+   Slots MUST use consensus-installed order, never signature arrival order:
+
+   ```text
+   validatorSetHash = keccak256(
+       "IoTeX-IIP66-EpochValidatorSet-v1" || uint64_be(epoch)
+       || uint8(activeCount)
+       || concat_{slot=0..activeCount-1}(
+            uint8(slot) || bytes20(operatorAddr)
+            || uint16_be(quarantineAuthAlgId)
+            || bytes32(quarantineAuthKeyHash)))
+   ```
+
+   `activeCount MUST equal 24`; all `operatorAddr` values MUST be distinct.
+   `quarantineAuthKeyHash = keccak256(canonicalPublicKeyBytes)`, where classical public
+   keys use 65-byte uncompressed SEC1 encoding and `SLH-DSA-SHA2-192s` uses its canonical
+   48-byte encoding. The installed stage selects exactly one quarantine-authority role
+   per slot. Stage and complete key bytes MUST be authenticated snapshot metadata;
+   `validatorSetHash` commits to the selected authority projection and MUST NOT be aliased
+   to `nextEpochCommitteeRoot` or a mutable parent-state key lookup. An executing action
+   MUST additionally reject currently revoked or quarantined authority; snapshot pinning is
+   not a bypass. Old-epoch attestations expire at the epoch boundary even if the same
+   identities recur. Stage changes affecting this profile MUST occur at an epoch boundary.
+
+3. **Stage C signing (`0x0012` pure FIPS 205).** Once Stage C activates `consensusSubRootPK`,
+   each delegate MUST use its snapshot-pinned `consensusSubRootPK` with
+   `quarantineAuthAlgId = 0x0012` (`SLH-DSA-SHA2-192s`) and FIPS 205 **pure**
+   `SLH-DSA-SHA2-192s` over the 32-byte `D`, using the exact **22-byte** ASCII context
+   `IoTeX-PQ-Quarantine-v1` (outer FIPS 205 pure-mode framing begins `0x00 || 0x16 || ctx`).
+   Reject hash/prehash mode substitutions and consensus XMSS leaf signatures for this
+   backstop. Any successor algorithm requires a separately activated profile.
+
+4. **Pre-Stage-C transitional signing (`0x0000` EIP-191).** Before Stage C activates
+   `consensusSubRootPK` (including `BunkerNet` and Phase I/II / Stages A–B), the snapshot
+   MUST set `quarantineAuthAlgId = 0x0000` (`CLASSICAL_SECP256K1_TRANSITIONAL`,
+   intentionally outside the `0x0001..0xFFFF` PQ `schemeId` range so it shares a single
+   unified `uint16` field with `0x0012 = SLH-DSA-SHA2-192s` without colliding with
+   `0x0001 = ML-DSA-44`). Under this unambiguous EIP-191 profile, signatures MUST
+   authenticate `keccak256(0x19 || ASCII("Ethereum Signed Message:\n32") || D)` (where
+   `\n` denotes the single byte `0x0a`), encoded as `r(32) || s(32) || v(1)` with
+   `v ∈ {27, 28}`, valid nonzero scalars, and low `s`; `ecrecover` MUST match both the
+   pinned classical public key and `operatorAddr`. Bare ECDSA over raw `D` MUST NOT be
+   accepted, and verifiers MUST NOT try both. Stage C removes this transitional authority
+   without fallback.
+
 ### 7. Signed transcripts
 
 FIPS 205 adds `0x00 || uint8(len(ctx)) || ctx` for pure signing. Each transcript
@@ -760,9 +1016,11 @@ layout change requires a new context version; draft layouts were never deployed.
 | `IoTeX-PQ-Subtree-Cert-v1` | 24 B |
 | `IoTeX-PQ-Epoch-Final-v1` | 23 B |
 | `IoTeX-PQ-Peer-Cert-v1` | 21 B |
+| `IoTeX-PQ-Quarantine-v1` | 22 B |
 
 CAND_ACCEPT, CAND_CALL, SUBROOT_ACCEPT, SUBTREE_CERT, EPOCH_FINAL, and PEER_CERT
-use the corresponding context in table order. The chain domain is:
+use the first six contexts in table order. QUARANTINE uses the seventh.
+The chain domain is:
 
 ```
 qconDomain = SHA-256("IoTeX-PQ-Consensus-Domain-v1"
@@ -778,6 +1036,27 @@ its native chain ID to obtain replay separation.
 |---|---|---|---|
 | Mainnet | 1 | `b337983730981c2d50f114eed5da9dd20b83c8c5e130beefdb3001dc858cfe8b` | `4b70545d6d93cab4cb3eddcf511f892e38b45c5cf72cca9ab0b3bc1a73cbd154` |
 | Testnet | 2 | `5e31a9f95ca4de82bd6f5ed9b465c6474bba27f1c5d31747393a555ce1f41607` | `7130591019bb75ee91c56664fe9716836fd6474f90f0315f25e8f4e9ccc45090` |
+
+BunkerNet MUST use `BUNKERNET_NATIVE_CHAIN_ID = 3`, not its EVM ChainID 4691.
+Its deployment MUST publish the pinned `block.GenesisHash()` and the exact
+`SHA-256("IoTeX-PQ-Consensus-Domain-v1" || uint32(3) || genesisHash(32))`
+vector before activation; neither the Mainnet nor Testnet genesis is implied.
+
+QUARANTINE signs the exact 32-byte `D` (`quarantineDigest`) specified in §6.1 and
+IIP-67 §5.3 (`IoTeX-IIP67-Quarantine-v3`, nine fields binding `evmChainId`,
+`CIPHER_REGISTRY_ADDR`, `schemeId`, `codeHash`, `epoch`, `validatorSetHash`,
+`quarantineNonce`, `deadlineBlock`, and `reasonHash`). At Stage C, each delegate signs
+using its snapshot-pinned `consensusSubRootPK` (`quarantineAuthAlgId = 0x0012`) with
+FIPS 205 pure context `IoTeX-PQ-Quarantine-v1` (22 bytes); before Stage C, the snapshot
+sets `quarantineAuthAlgId = 0x0000` and enforces the §6.1 EIP-191 transitional profile.
+It MUST NOT replace IIP-67's `uint64` EVM domain with `qconDomain`, and MUST NOT accept
+consensus XMSS leaf signatures or `rootPubKey` role ambiguity.
+Verify against the §6.1 pre-transition `IoTeX-IIP66-EpochValidatorSet-v1` snapshot
+with live non-revoked/non-quarantined authority checks, count each distinct delegate
+identity once, and require at least 17 of 24 with an unexpired deadline and matching
+per-scheme nonce. The target tier changes atomically in the action and governs consensus
+witnesses from the next height. Backup anchor keys and certificates MUST already be
+independently authorized before their compromised predecessor is disabled.
 
 ```
 CAND_CALL = qconDomain(32) || candidateID(20) || owner(20)
@@ -799,7 +1078,7 @@ SUBTREE_CERT = qconDomain(32) || uint8(version) || uint8(signerRole)
              || xmssPubKey(52)
 
 EPOCH_FINAL = qconDomain(32) || uint64(epochNum) || uint64(terminalHeight)
-            || terminalBlockHash(32) || stateRoot(32) || nextEpochCommitteeRoot(32)
+            || terminalBlockHash(32) || epochStateCommitment(32) || nextEpochCommitteeRoot(32)
 
 PEER_CERT = qconDomain(32) || candidateID(20) || uint64(generation)
           || uint8(nodeRole) || tlsEphemeralSPKIHash(32)
@@ -1100,6 +1379,15 @@ and checks the published arithmetic, selector, domain and encoding values using
 only the Python standard library; it is not a cryptographic implementation.
 
 ## Revision History
+
+**Draft 3 (2026-12-04)** closes Roll-DPoS `NIL_DOCUMENT_HASH` timeout-vote and
+`UNLOCK_QUORUM` gaps, enforces durable pre-sign reservations and crash-restart
+fencing, aligns `HeaderSigV2` dispatch and footer execution ordering, specifies
+incremental `SMT-256` `epochStateCommitment`, embeds the shared §6.1
+`IoTeX-IIP67-Quarantine-v3` / `IoTeX-IIP66-EpochValidatorSet-v1` snapshot contract
+(Stage C `0x0012` pure FIPS 205 `IoTeX-PQ-Quarantine-v1` and pre-Stage-C `0x0000`
+EIP-191 transition), confirms strict `ECDSA ∧ XMSS` Stage B enforcement, and aligns
+activation with Phase I (Days 1–30 · Dec 2026 — Mainnet Live) of the 100-Day PQAI Sprint.
 
 **Draft 2 (2026-12-03)** replaces mutable-owner guard indexing with immutable
 candidate IDs, closes control-plane escape hatches, defines all operations and
