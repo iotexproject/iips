@@ -457,7 +457,7 @@ Following [EIP-2718](https://eips.ethereum.org/EIPS/eip-2718) (Typed Transaction
 
 ### 4.5 PQ Key Registry
 
-A singleton contract, deployed at a protocol-designated address, maintains the mapping between IoTeX addresses and their registered PQ public keys.
+A non-upgradeable singleton system contract, deployed at protocol-designated address **`0x0000000000000000000000000000000000640001` (`0x640001`)**, maintains the mapping between IoTeX addresses and their registered PQ public keys.
 
 ```solidity
 contract PQKeyRegistry {
@@ -659,7 +659,7 @@ BN254 pairings are neither quantum- nor AI-resistant, and BN254 offers only ~100
 
 Two deployment options are therefore specified, and the verifier choice MUST be stated explicitly rather than implied:
 
-* **Option 1 — Native STARK verification (T-break-sound).** The on-chain verifier is a dedicated **FRI/STARK verification precompile** that checks the native STARK proof directly, with no pairing-based wrapping. This is the only fully post-quantum option. Its gas cost is higher than the ~200,000–500,000 figure assumed in Revision 2 and MUST be re-benchmarked (§13.3).
+* **Option 1 — Native STARK verification (`ZKStarkColdVerifier`, T-break-sound).** The on-chain verifier called by `PQKeyRegistry.registerWithProof` (`0x640001`) is a dedicated **FRI/STARK verification system contract (`ZKStarkColdVerifier`)** pinned at **`0x0000000000000000000000000000000000640002` (`0x640002`)** that checks the transparent hash-based STARK proof directly, with no pairing-based wrapping. This is the only fully post-quantum option. Its gas cost is higher than the ~200,000–500,000 figure assumed in Revision 2 and MUST be re-benchmarked (§13.3).
 * **Option 2 — Wrapped verification (T-governance-only).** If the SP1 Solidity (Groth16/BN254) verifier is used for the interim, the migration-proof path MUST be labeled **T-governance-only** (§2.2) and MUST be replaced by Option 1 before T-break. Until that replacement ships, the IIP MUST NOT claim the migration path is "quantum-safe end to end."
 
 **Path A — Address-binding circuit (T-governance-only).** Adapted from Kiraz–Kardas §6.2:
@@ -894,15 +894,15 @@ End-to-end PQAI protocol infrastructure activates across a coordinated **100-Day
 | --- | --- | --- |
 | **Phase I** | Days 1–30 (Dec 2026) | **IIP-66 Pure-Hash Consensus & P2P Hardening (Mainnet):** Deprecate `EIP-4844` Blob Txs (`0x03`) and `0x0a` KZG ([`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089)); enforce Go 1.26 `X25519MLKEM768` on `go-libp2p` TLS 1.3/QUIC; activate `QConGuardHeight` (Stage A) and `QConDualHeight` (Stage B dual `ECDSA ∧ XMSS` Roll-DPoS endorsements + `SLH-DSA` epoch checkpoints), progressing to `QConPureHeight` (Stage C) upon committee readiness. |
 | **Phase II** | Days 31–55 (Jan 2027) | **IIP-67 `BunkerNet` Parallel Network Launch:** Launch the dedicated public `BunkerNet` adversarial proving ground (`ChainID = 3`, `EVM ChainID = 4691`) with `CipherRegistry` (`0x670001`), deterministic `RV64IM` sandbox (`0x67000C`), permissionless `BountyVaultRegistry`, and Minimized-Governance Autonomous League promotion gates running continuously alongside Mainnet. |
-| **Phase III** | Days 56–80 (Feb 2027) | **IIP-65 & IIP-68 PQAI Assets & `BountyGuard` Buckets (Mainnet):** Activate pure-hash `SLH-DSA-SHA2-192s` (`0x0012`) `IIP-65` Bunker Mode staking buckets, Co-Custody Vaults (`iips#93`), and `IIP-68` canonical Mainnet `BountyGuard` staking-bucket bounties. |
-| **Phase IV** | Days 81–100 (By March 2027) | **IIP-64 PQAI Accounts — End-to-End Mainnet Activation:** Activate modular PQ signature verification precompile `0x64000B`, `Type 0x05` transactions (including `IIP-65`/`IIP-66` sponsor transport), `EIP-7702` (`0x04`) authorization key guard (§4.4), `PQKeyRegistry` with relayer-sponsored gasless ZK cold-wallet rescue (`registerWithProof`), and `iPACT` commitment generation (§4.10). |
+| **Phase III** | Days 56–80 (Feb 2027) | **IIP-65 & IIP-68 PQAI Assets & `BountyGuard` Buckets (Mainnet):** Activate the stateless PQ verification precompile `0x64000B` on Mainnet alongside pure-hash `SLH-DSA-SHA2-192s` (`0x0012`) `IIP-65` Bunker Mode staking buckets, Co-Custody Vaults (`PQAssetVault` `0x650001`, `iips#92`/`#93`), and `IIP-68` canonical Mainnet `BountyGuard` staking-bucket bounties. |
+| **Phase IV** | Days 81–100 (By March 2027) | **IIP-64 PQAI Accounts — End-to-End Mainnet Activation:** Building on `0x64000B` (active from Phase III), complete end-to-end account activation with `PQKeyRegistry` (`0x640001`), `ZKStarkColdVerifier` (`0x640002`) for relayer-sponsored gasless ZK cold-wallet rescue (`registerWithProof`), `Type 0x05` transactions (including `IIP-65`/`IIP-66`/`IIP-68` sponsor transport), `EIP-7702` (`0x04`) authorization key guard (§4.4), and `iPACT` commitment generation (§4.10). |
 
 Following **Phase IV** Mainnet activation in March 2027, user-account migration and legacy ECDSA retirement proceed across the five lifecycle modes referenced throughout this specification:
 
 | **Phase** | **Time Period** | **Objective** | **Key Deliverables** |
 | --- | --- | --- | --- |
-| **Phase 0: Foundation** | Dec 2026 – Feb 2027 (Sprint Phases I–III) | Ship pure-hash consensus, `BunkerNet`, pure-hash bunkers, & prune unused ECC bloat | Complete **IIP-66** Pure-Hash Consensus & P2P Hardening (Dec 2026), **IIP-67** `BunkerNet` launch (Jan 2027), and **IIP-65** / **IIP-68** PQAI Assets & `BountyGuard` Buckets (Feb 2027); deprecate `0x03`/`0x0a` KZG; **publish the §2.4 exposure census** |
-| **Phase 1: Core Execution & Account Activation** | By March 2027 (Sprint Phase IV) | End-to-end Mainnet activation of PQAI Accounts, `0x64000B`, `EIP-7702` guard, & gasless ZK rescue | Hard fork activating precompile `0x64000B`, `Type 0x05` (including `IIP-65`/`IIP-66` sponsor support), §4.4 **`EIP-7702` (`0x04`) key guard**, `PQKeyRegistry`, relayer-sponsored gasless ZK cold-wallet rescue (`registerWithProof`), STARK verifier, and `iPACT` commitments (§4.10) |
+| **Phase 0: Foundation** | Dec 2026 – Feb 2027 (Sprint Phases I–III) | Ship pure-hash consensus, `BunkerNet`, pure-hash bunkers, `0x64000B`, & prune unused ECC bloat | Complete **IIP-66** Pure-Hash Consensus & P2P Hardening (Dec 2026), **IIP-67** `BunkerNet` launch (Jan 2027), and **IIP-65** / **IIP-68** PQAI Assets & `BountyGuard` Buckets with stateless `0x64000B` activation (Feb 2027); deprecate `0x03`/`0x0a` KZG; **publish the §2.4 exposure census** |
+| **Phase 1: Core Execution & Account Activation** | By March 2027 (Sprint Phase IV) | End-to-end Mainnet activation of PQAI Accounts, `0x640001`/`0x640002`, `Type 0x05`, `EIP-7702` guard, & gasless ZK rescue | Hard fork completing end-to-end account activation atop Phase III's `0x64000B`: `PQKeyRegistry` (`0x640001`), `ZKStarkColdVerifier` (`0x640002`), `Type 0x05` (including `IIP-65`/`IIP-66`/`IIP-68` sponsor support), §4.4 **`EIP-7702` (`0x04`) key guard**, relayer-sponsored gasless ZK cold-wallet rescue (`registerWithProof`), and `iPACT` commitments (§4.10) |
 | **Phase 2: Hybrid Enforcement** | Post-March 2027 – 2029 | Make PQ the primary authentication mechanism while retaining compatibility | Default new accounts in official wallets to PQ-capable; enforce `Type 0x05` for PQ-registered accounts; complete `QConPureHeight` (if not already active from Sprint Phase I); evaluate aggregation under §4.7.1 independently of baseline PQ activation; expand DePIN migration; publish full security audit |
 | **Phase 3: Legacy Sunset** | 2029 – 2031 | Restrict and eventually eliminate classical ECDSA | Soft fork: legacy types accepted only from senders without a registered PQ key; grace period with automated migration, exchange partnerships, and device OTA; `iPACT` and `registerWithProof` ZK rescue remain open; **governance vote** on unmigrated accounts (preserve / time-locked freeze / burn) per §14 |
 | **Phase 4: PQ-Native** | Post-Sunset (2031+) | Complete the transition to PQ-only operation | Hard fork: legacy ECDSA transactions no longer processed; rescue paths remain for late migrants with valid pre-cutoff iPACTs; retain pure-hash consensus (`ecrecover` follows the §11 deprecation schedule); evaluate STARK aggregation for execution-layer verification and emerging PQ algorithms via §4.11; publish final migration report |
@@ -1018,7 +1018,7 @@ Emergency powers (§6.2) are the most contentious part of any PQ migration. This
 
 ## 11. Backward Compatibility
 
-* **EVM Compatibility:** the PQ precompile extends the precompile set without modifying existing opcodes. Existing contracts continue to function; `ecrecover` is retained only per the deprecation schedule below.
+* **EVM Compatibility & `EIP-7951` (`0x100` `P256VERIFY`) Boundary:** the PQ precompile (`0x64000B`) extends the precompile set without modifying existing opcodes; existing contracts continue to function, and `ecrecover` is retained only per the deprecation schedule below. If `0x0000000000000000000000000000000000000100` (`EIP-7951` `secp256r1` `P256VERIFY`, Fusaka/Osaka) is enabled for upstream EVM and legacy WebAuthn bytecode parity, it is strictly a **classical EVM compatibility precompile**—it MUST NOT be registered as a PQ `schemeId` in `CipherRegistry` (`0x670001`), grants zero authority over `PQ_ONLY` accounts or `IIP-65` guards, and remains subject to classical-key sunset policies.
 * **Transaction Format:** Type `0x05` is additive under EIP-2718; existing types remain valid through Phase 3 (§6).
 * **Address Format:** no address changes are required for existing accounts; PQ keys are bound to existing addresses via the registry. Native-PQ accounts use a domain-separated address derivation (§4.5) that cannot collide with legacy addresses.
 * **Smart Contract Compatibility:** existing contracts do not require redeployment, but contracts performing on-chain signature verification SHOULD adopt the PQ verifier path (§4.12). A migration library (`PQVerifierLib.sol`) is provided.
@@ -1134,7 +1134,9 @@ Several decisions in this IIP are genuinely contentious and MUST be made explici
 | Domain tags | §4.11.2: `IoTeX-PQ-Rotate-v1`; §4.2: `IoTeX-PQ-Tx-v1`, `IoTeX-PQ-Register-v1`, `IoTeX-PQ-Consensus-v1` (smart-contract/checkpoint consumers of `0x64000B` only), `IoTeX-PQ-Addr-v1`; IIP-65: `qsbDomain`, `IoTeX-PQ-Bucket-*`; IIP-66 §7: `qconDomain`, `IoTeX-PQ-Cand-*`, `IoTeX-PQ-Subtree-Cert-v1`, `IoTeX-PQ-Epoch-Final-v1`, `IoTeX-PQ-Peer-Cert-v1` | This IIP / IIP-65 / IIP-66 |
 | Pre-staged backup-key mapping | `address → backup_pq_key` (§6.4) | Governance |
 | Native-PQ address derivation | `keccak256("IoTeX-PQ-Addr-v1" || uint64_be(evmChainId) || uint16_be(algorithm_id) || keccak256(pk))[12:32]` | This IIP |
-| PQ Key Registry address | *(to be specified at deploy)* | Governance |
+| PQ Key Registry address | `0x0000000000000000000000000000000000640001` (`0x640001`, non-upgradeable system contract; §4.5) | This IIP |
+| `ZKStarkColdVerifier` address | `0x0000000000000000000000000000000000640002` (`0x640002`, transparent hash-based STARK verifier called by `registerWithProof`; §4.9 Option 1) | This IIP |
+| `EIP-7951` (`0x100` `P256VERIFY`) boundary | Classical EVM / legacy WebAuthn bytecode compatibility precompile only; MUST NOT register in `CipherRegistry` (`0x670001`) or authorize `PQ_ONLY` / `IIP-65` paths (§11) | This IIP |
 | Delegate PQ scheme | **IIP-66 Pure-Hash Two-Tier:** `SLH-DSA-SHA2-192s` (`0x12`) + volatile `XMSS-SHA2_16_192` (`0x30`) (§4.7, §4.1.4) | This IIP |
 | Hybrid key bundle | `(lattice_id, lattice_pk, hash_id, hash_pk)` bound to one address; both MUST verify for ordinary operations; §4.11.2 governs quarantine rotation (§4.5) | This IIP |
 | iPACT cutoff block | *(to be specified; set as early as possible)* | Governance (§4.10.3) |
@@ -1219,7 +1221,8 @@ To be developed as open-source public goods (repository links MUST be added here
 * Relocated PQ verification to `0x64000B` and aligned native/governed dispatch with IIP-67.
 * Standardized `uint16 schemeId`, explicit packed offsets, ABI widths and Type `0x05` bundle framing while preserving native IIP-65/IIP-66 domains.
 * Enforced execution-height cipher tiers, the Category 3 SLH-DSA anchor floor, and strictly one-way anchor-authorized quarantine rotation; retained ordinary dual-lock enforcement.
-* Aligned §6.1 rollout timeline with the 100-Day End-to-End PQAI Sprint (`Dec 2026 – March 2027`: Phase I `IIP-66`, Phase II `IIP-67` `BunkerNet`, Phase III `IIP-65` & `IIP-68`, Phase IV `IIP-64` PQAI Accounts).
+* Aligned §6.1 rollout timeline with the 100-Day End-to-End PQAI Sprint (`Dec 2026 – March 2027`: Phase I `IIP-66`, Phase II `IIP-67` `BunkerNet`, Phase III `IIP-65` & `IIP-68` + stateless `0x64000B`, Phase IV `IIP-64` `PQKeyRegistry` `0x640001`, `ZKStarkColdVerifier` `0x640002`, `Type 0x05`, & `EIP-7702` guard).
+* Pinned deterministic system contract addresses (`0x640001` `PQKeyRegistry`, `0x640002` `ZKStarkColdVerifier`) and clarified the Fusaka/Osaka `EIP-7951` (`0x100` `P256VERIFY`) classical EVM-compatibility boundary (§11, §15).
 
 Earlier revision summaries are historical; Rev 12 normative rules supersede conflicting summaries.
 
