@@ -7,8 +7,8 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-10-19
-Revised: 2026-11-09 (Draft 4)
-Requires: 59, 61, 64
+Revised: 2026-12-04 (Draft 6)
+Requires: 59, 61, 64, 67
 ```
 
 ## Simple Summary
@@ -24,7 +24,8 @@ locking it with a second, hash-based key (SLH-DSA, NIST FIPS 205). Once a bucket
 is locked, nothing that moves, re-owns, unstakes, or re-votes it is accepted
 unless that key has signed it. An ECDSA signature alone is no longer enough,
 so the bucket's principal, ownership, and votes stay protected even if the
-owner's secp256k1 key is broken, within the scope and exclusions defined below.
+owner's secp256k1 key is broken, within the scope and exclusions defined below,
+including the delayed recovery exception in §13.
 
 ### The bunker in three steps
 
@@ -72,8 +73,45 @@ elliptic-curve and structured-lattice assumptions, so a guard is robust to a
 break of either.
 
 This IIP is a self-contained first deliverable of the IIP-64 migration. It needs
-no EVM precompile, no new address format, no emergency mode, no account-level
-key change, and no support from exchanges, hardware wallets, or other chains.
+no EVM precompile for native guard verification, no new address format, no
+protocol-wide emergency freeze, no account-level key change, and no support from
+exchanges, hardware wallets, or other chains.
+
+**Draft 5 & Draft 6 extensions: two non-convertible bucket classes, IIP-67
+harmonization, and ERC-20 co-custody vaults.** Building on the same
+SLH-DSA-SHA2-192s (`algID = 0x12`) verification engine, §13 distinguishes
+two fixed-rule bucket classes that MUST NOT convert into one another, harmonized
+in Draft 6 with IIP-64 (`Type 0x05` / `0x64000B`), IIP-67 (`CipherRegistry`
+`0x670001`), and forward IIP-68 (`BountyGuard`) composition for **Phase III
+(Days 56–80 · Feb 2027)** Mainnet activation:
+
+* **Class B — Staking Bunker Bucket (Self-Custody, §§1–12).**
+  Native PoS staking buckets earning rewards and voting, with **no emergency
+  exit** (native maturity and withdrawal waits always apply) and guard-sovereign
+  authority (**`Guard > Owner`**). Adds an optional owner-initiated T+90-day
+  recovery window (`UNBIND_DELAY_SECONDS = 7,776,000` consensus seconds) with
+  healthy guard `GuardUnbindCancel` (while keeping `unbindDelay = 0`, i.e.,
+  healthy hard lock, as the default, with mandatory 90-day recovery unlocked if
+  the guard scheme enters `TIER_3_QUARANTINED`), isolated `guardNonce` and
+  `nextRequestId` (`recoveryNonce`) counters, monotonic `quarantineEpoch`
+  non-cancellation, and `Type 0x05` sponsor nonce decoupling. Class B buckets
+  encumbered by an active IIP-68 `BountyGuard` cannot bypass bounty locks via
+  recovery.
+* **Class A — Non-Staking Co-Custody Vault Bucket (Institutional Co-Custody,
+  §13).** Zero-yield, zero-voting-power native vault buckets with owner-sovereign
+  authority (**`Owner > Guard`**), designed for foundations, DAO treasuries,
+  institutional holders, and independent post-quantum security custodians (as
+  well as non-staking individual vaults). Co-signed (`Owner` + `Guard` SLH-DSA)
+  withdrawals execute immediately (T+0) for an explicit `amount` directly to
+  `recipient`. Unilateral `Owner` exit (`VaultInitiateExit`) enforces a
+  mandatory **T+90-day** public on-chain cooldown (`7,776,000` consensus
+  seconds) that `Guard` cannot cancel or extend, and permanently closes the
+  vault upon `VaultFinalizeExit`. `Guard` alone cannot move funds or change
+  ownership. Draft 6 adds `§13.7` (`IPQAssetVault` / `PQAssetVault` at
+  `0x0000000000000000000000000000000000650001`), extending the exact Class A
+  state machine and T+0 / T+90-day semantics to natively issued `ERC-20`
+  tokens on IoTeX, settled purely on IoTeX Layer-1 without external custody
+  wrappers.
 
 ### Overview
 
@@ -147,9 +185,22 @@ signature from the guard key. Anyone can submit that signed operation.*
    can forge an owner's ECDSA signature can redirect votes with
    `ChangeCandidate`. Guarding that operation removes a path to capturing
    consensus.
-5. **The vault also covers loss of the everyday key.** If an owner loses their
-   ECDSA key, the guard alone can withdraw the bucket to a new address or
-   transfer it to a new owner, with any account paying the gas.
+5. **The Class B vault also covers loss of the everyday key.** On a Class B
+   staking bucket, if an owner loses their ECDSA key, the guard alone can
+   withdraw the bucket to a new address or transfer it to a new owner, with any
+   account paying the gas. (On Class A co-custody vaults, losing the Owner key
+   freezes the vault until a co-signed operation or recovery policy applies.)
+6. **Institutional co-custody without PoS distortion (Class A).** Foundations,
+   DAO treasuries, venture funds, and large holders often manage assets across
+   many wallets and require protocol-level co-custody with an independent
+   post-quantum security custodian or co-signer—without consolidating funds into
+   a single contract, without surrendering ultimate ownership to a third party
+   that could deadlock funds, and without creating PoS yield-arbitrage paths.
+   Separating a zero-yield, zero-voting **Class A Vault Bucket** (`Owner > Guard`,
+   T+0 co-signed exit, mandatory T+90-day unilateral cooldown) from the staking
+   **Class B Bunker Bucket** (`Guard > Owner`, PoS-bound) covers both personal
+   sovereign self-custody and institutional co-custody cleanly on one shared
+   SLH-DSA verification primitive.
 
 ## Specification
 
@@ -157,10 +208,16 @@ The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as in RFC 21
 
 ### 1. Activation and dependencies
 
-All rules take effect at the height of a future hard fork (`QSBHeight`, set by
-governance). Before that height, both new actions are invalid. Activation MUST
-NOT precede Zanzibar Gamma, because this IIP relies on the
-`RevertStakingStateOnFailedReceipt` behavior (§9).
+All base bunker rules take effect at the height of a future hard fork
+(`QSBHeight`, set by governance). Before that height, both new actions are
+invalid. Activation MUST NOT precede Zanzibar Gamma, because this IIP relies on
+the `RevertStakingStateOnFailedReceipt` behavior (§9).
+
+The Draft 6 harmonization profile (§13) targets Mainnet activation in **Phase III
+(Days 56–80 · Feb 2027)** alongside IIP-68 at `QSBHarmonizeHeight` (set equal
+to `QSBHeight` if activated together, and no earlier than the required IIP-64
+`Type 0x05` / `0x64000B` and IIP-67 `CipherRegistry` `0x670001` facilities).
+Earlier blocks retain historical rules.
 
 ### 2. Algorithms
 
@@ -176,9 +233,12 @@ node:
 |---|---|---|---|---|---|---|
 | `0x12` | SLH-DSA-SHA2-192s | 3 | 48 bytes | 16,224 bytes | Pure, external (`slh_sign` / `slh_verify`) | FIPS 205 final, 2024-08-13 |
 
-This table is normative for this IIP on its own. Consensus under `ParamsV1`
-does not depend on later edits of the IIP-64 registry; changing any entry
-requires a new parameter version (§8).
+This table pins algorithm parameters, not lifecycle authorization. From
+`QSBHarmonizeHeight` (Phase III), §13.8 requires execution-position
+`CipherRegistry` (`0x670001`) tier checks and the checked `uint32 algID ↔
+uint16 schemeId` adapter. Consensus under `ParamsV1` does not depend on later
+edits of the IIP-64 or IIP-67 registries; expanding the accepted algorithm set
+requires a new parameter version and fork (§8).
 
 * Any other algorithm ID MUST be rejected. Accepting another identifier from
   the IIP-64 table requires a future fork and a new parameter version (§8).
@@ -301,13 +361,21 @@ Execution (deterministic failures = failed receipt, §9.3):
 1. Snapshot the state manager.
 2. Load the bucket. It must exist (`ErrInvalidBucketIndex`) and be native
    (`ErrGuardScope`).
-3. The caller (outer ECDSA sender) MUST be the owner (`ErrUnauthorizedOperator`).
+3. The authenticated outer sender MUST be the owner (`ErrUnauthorizedOperator`);
+   Type `0x05` sender resolution follows §13.8. Under `W-04` / `Entry #023`,
+   unexposed hash-hidden `0x` accounts MAY authenticate `BindBucketGuard` via
+   an `IIP-64` `Type 0x05` envelope after (or atomically with) `registerWithProof`
+   in `PQKeyRegistry`, establishing `PQ_ONLY` authority without ever exposing a
+   classical `secp256k1` public key on chain.
 4. §3 (b) and (c) must hold structurally (`ErrGuardScope`).
 5. The guard record must be absent or a tombstone (`ErrGuardScope`).
 6. `generation + 1` must not overflow (`ErrGuardMismatch`).
-7. Verify `acceptSig` over `ACCEPT(newGeneration = generation+1, resultingOwner =
-   owner, callHash = 0^64)` (`ErrGuardSignature`). This is the proof of
-   possession. No staking or guard state is written before this step succeeds.
+7. From `QSBHarmonizeHeight`, require the incoming algorithm to satisfy §13.8
+   (execution-position `CipherRegistry` `0x670001` check and checked `uint32`
+   to `uint16` adapter), then verify `acceptSig` over `ACCEPT(newGeneration =
+   generation+1, resultingOwner = owner, callHash = 0^64)` (`ErrGuardSignature`).
+   This is the proof of possession. No staking or guard state is written before
+   this step succeeds.
 8. Write `{algID, publicKey, generation+1, nonce (unchanged), boundHeight =
    blockHeight}`, emit the bind log, and settle.
 
@@ -350,21 +418,22 @@ message NewGuard { uint32 algID = 1; bytes publicKey = 2; bytes acceptSig = 3; }
 | 4 | CHANGE_CANDIDATE | As `ChangeCandidate`. `candidateName` MUST resolve, at execution time, to `expectedCandidateID` |
 | 5 | RESTAKE | As `Restake` with `duration` and `autoStake`, including the existing duration validation (duration 0 is accepted, as for `Restake`) |
 | 6 | ROTATE | Replace the key with `newGuard`. `generation += 1`. Rotating to the same key is permitted; it advances the counters and thereby invalidates every outstanding signed op |
+| 7 | `SET_REWARD_PIN` | Optional (`QSBHarmonizeHeight`): pin Class B bucket rewards either to enforced `autoStake` compounding or to a guard-pinned `rewardRecipient` (hash-hidden or `PQ_ONLY`), overriding account-level ECDSA reward routing (§13.4) |
 
 Unknown `op` values MUST be rejected. There is no generic inner-action wrapper.
 
-**Roles.** The outer ECDSA sender is the **sponsor**. It pays gas and advances
-its own account nonce, and has no other effect. The guard is the bucket
-**authority**. The sponsor may be any account, including the owner. Handlers
-MUST receive the guard authorization explicitly, as the grant of §10 scoped to
-`(bucketIndex, generation, nonce, op)`. It MUST NOT be implemented as a general
-flag that bypasses ownership checks, and every handler MUST act on
+**Roles.** The authenticated outer sender is the **sponsor** (§13.8). It pays
+gas and advances its own account nonce, and has no other effect. The guard is
+the bucket **authority**. The sponsor may be any account, including the owner.
+Handlers MUST receive the guard authorization explicitly, as the grant of §10
+scoped to `(bucketIndex, generation, nonce, op)`. It MUST NOT be implemented as
+a general flag that bypasses ownership checks, and every handler MUST act on
 `GuardedBucketOp.bucketIndex` only.
 
-**Sponsor binding.** If `sponsor` is non-empty, the outer ECDSA sender MUST equal
-it (`ErrUnauthorizedOperator`). An empty `sponsor` makes the op a **bearer
-authorization**: anyone who obtains it can submit it. Bearer mode lets an
-adversary copy a broadcast op and execute it first, so that the original
+**Sponsor binding.** If `sponsor` is non-empty, the authenticated outer sender
+MUST equal it (`ErrUnauthorizedOperator`). An empty `sponsor` makes the op a
+**bearer authorization**: anyone who obtains it can submit it. Bearer mode lets
+an adversary copy a broadcast op and execute it first, so that the original
 sponsor's transaction fails and is charged gas (Security Considerations).
 Wallets SHOULD bind the sponsor whenever it is known at signing time, and MAY
 use bearer mode when it is not (for example, emergency recovery through an
@@ -491,20 +560,27 @@ qsbDomain = SHA-256("IoTeX-PQ-Bucket-Domain-v1" || uint32_be(chainID) || genesis
 ```
 
 `chainID` is the native chain ID `protocol.MustGetBlockchainCtx(ctx).ChainID`
-(mainnet 1, testnet 2), **not** the EVM network ID (4689 / 4690), and
-`genesisHash` is the network's genesis block hash, `block.GenesisHash()` in
-iotex-core. It equals `genesis.Genesis.Hash()`: a Blake2b-256 over a fixed
-subset of the genesis configuration (timestamp, gas limits, block interval,
-delegate counts, initial balances, genesis delegates, poll and rewarding
-parameters). Hardfork heights are not part of it, so it does not change at
-upgrades. Wallets cannot recompute it from public data. They read it from a
-node, as the parent hash of block 1 or as `eth_getBlockByNumber(0).hash`, or
-use the published values:
+(Mainnet `1`, Testnet `2`, BunkerNet `3`), **not** the EVM network ID
+(`4689` / `4690` / `4691`), and `genesisHash` is the network's genesis block
+hash, `block.GenesisHash()` in iotex-core. It equals `genesis.Genesis.Hash()`:
+a Blake2b-256 over a fixed subset of the genesis configuration (timestamp, gas
+limits, block interval, delegate counts, initial balances, genesis delegates,
+poll and rewarding parameters). Hardfork heights are not part of it, so it does
+not change at upgrades. Wallets cannot recompute it from public data. They read
+it from a node, as the parent hash of block 1 or as
+`eth_getBlockByNumber(0).hash`, or use the published values:
 
-| Network | `chainID` | `genesisHash` | `qsbDomain` |
-|---|---|---|---|
-| Mainnet | 1 | `b337983730981c2d50f114eed5da9dd20b83c8c5e130beefdb3001dc858cfe8b` | `49d87941a7e817ba842f0f3ec9252840a56d0d090ec50f1d6938fc8a82bed871` |
-| Testnet | 2 | `5e31a9f95ca4de82bd6f5ed9b465c6474bba27f1c5d31747393a555ce1f41607` | `5f917f80a9bc0a0ed98df4b02f74ebe111f8289f4e467a92e48fb3a2ae9f997d` |
+| Network | Native `chainID` (`uint32`) | EVM `chainId` (`uint64`) | `genesisHash` | `qsbDomain` |
+|---|---|---|---|---|
+| Mainnet | `1` (`0x00000001`) | `4689` (`0x0000000000001251`) | `b337983730981c2d50f114eed5da9dd20b83c8c5e130beefdb3001dc858cfe8b` | `49d87941a7e817ba842f0f3ec9252840a56d0d090ec50f1d6938fc8a82bed871` |
+| Testnet | `2` (`0x00000002`) | `4690` (`0x0000000000001252`) | `5e31a9f95ca4de82bd6f5ed9b465c6474bba27f1c5d31747393a555ce1f41607` | `5f917f80a9bc0a0ed98df4b02f74ebe111f8289f4e467a92e48fb3a2ae9f997d` |
+| BunkerNet | `3` (`0x00000003`) | `4691` (`0x0000000000001253`) | `<BUNKERNET_GENESIS_HASH>` (pinned canonical block-0 header hash at BunkerNet cutover) | `SHA-256("IoTeX-PQ-Bucket-Domain-v1" || 0x00000003 || bytes32(BUNKERNET_GENESIS_HASH))` |
+
+`BUNKERNET_GENESIS_HASH` MUST be the pinned canonical block-0 header hash for
+that deployment, not a caller input; native `qsbDomain` MUST NOT substitute EVM
+ChainID `4691` (while pre-launch BunkerNet genesis configuration hashes are
+tracked during network bootstrap, the canonical block-0 header hash and
+resulting 32-byte `qsbDomain` vector are pinned at network cutover).
 
 `qsbDomain` is a constant per network. Implementations MUST NOT derive the
 replay domain from the numeric chain ID alone. A network started from a copy of
@@ -740,7 +816,10 @@ for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
    rules of §3 keep a guarded bucket from being endorsed or a self-stake
    bucket, so the endorsement and self-stake checks cannot fail here, and an
    implementation MAY omit them.
-6. Verify CALL, then ACCEPT if present (`ErrGuardSignature`).
+6. From `QSBHarmonizeHeight`, enforce §13.8 execution-position `CipherRegistry`
+   (`0x670001`) tier eligibility and §13.2/§13.4 pending-recovery freeze checks
+   before granting authority. Verify CALL, then ACCEPT if present
+   (`ErrGuardSignature`).
 7. Apply the transition (§9.4) through the guarded mutation layer of §10.
 8. Emit success logs; settle.
 
@@ -900,6 +979,10 @@ endorsement record carries an explicit authorization:
   covers only the fields that op changes: UNSTAKE the unstake time; WITHDRAW the
   deletion; TRANSFER the owner; CHANGE_CANDIDATE the candidate; RESTAKE the
   duration, the stake start time, and `autoStake`; ROTATE none.
+* **Recovery grant**, only after §13.2/§13.4 delayed-recovery finalization
+  checks; scoped to the exact bucket, generation, and pending request. It
+  cannot bypass staking maturity, native withdrawal waits, or an active IIP-68
+  `BountyGuard` encumbrance (§13.8).
 * **Protocol migration**, fork-gated.
 
 Handler-level checks remain and decide the receipt status: a legacy action on a
@@ -1098,6 +1181,858 @@ owned by its restored addresses. Scanning the logs itself is not practical,
 because nodes limit the block range of a log query. Wallets MAY keep
 non-consensus metadata (vault and key indices per bucket) to speed this up.
 
+### 13. Class A Co-Custody Vaults, IIP-67 Harmonization, and ERC-20 Extensions (Draft 6)
+
+Draft 5 extended the protocol with a second, strictly non-convertible bucket
+class (**Class A**) and hardened the state machine, nonce isolation, and
+recovery semantics across both classes. Draft 6 harmonizes §13 with IIP-64
+(`Type 0x05` / `0x64000B`), IIP-67 (`CipherRegistry` `0x670001` and terminal
+quarantine), and forward IIP-68 (`BountyGuard`) composition, and adds a
+companion EVM `ERC-20` co-custody vault profile (`§13.7`), targeting Mainnet
+activation in **Phase III (Days 56–80 · Feb 2027)** at `QSBHarmonizeHeight` (or
+`QSBHeight` when activated together). Because Draft 4 was never activated on
+mainnet, the state layout and extensions in this section supersede §4's
+`BucketGuard` at activation (with §4's `nonce` renamed to `guardNonce`).
+
+#### 13.1 Bucket classes and strict non-convertibility
+
+Every guarded bucket belongs to exactly one of two immutable classes assigned at
+creation/binding time:
+
+| Property | Class A — Non-Staking Vault Bucket | Class B — Staking Bunker Bucket (§§1–12) |
+|---|---|---|
+| Primary use case | Institutional co-custody (foundations, treasuries, VCs, security custodians) and non-staking individual vaults | Self-custody post-quantum staking protection |
+| Staking yield & voting power | None (0 rewards, 0 vote weight; excluded from `totalStaked`) | Native PoS rewards, IIP-59 compounding, delegate voting |
+| Ultimate authority | **`Owner > Guard`** | **`Guard > Owner`** (when healthy and `unbindDelay = 0`; subject to Guard liveness when `unbindDelay > 0`, and subject to delayed recovery under `TIER_3_QUARANTINED`) |
+| Co-signed exit (`Owner` + `Guard`) | **T+0 immediate** (`VaultWithdraw` / `withdrawERC20`) for explicit `amount` directly to `recipient` | No emergency exit; native staking maturity and withdrawal wait always apply |
+| Unilateral `Owner` exit / unbind | Mandatory **T+90-day** public cooldown (`VaultInitiateExit`, `UNBIND_DELAY_SECONDS = 7,776,000` consensus seconds via `ctx.BlockCtx.BlockTimeStamp`), settling **exclusively** to `coldRecoveryRecipient` (or verified `PQ_ONLY` owner); `Guard` MUST NOT cancel or extend | Optional (`GuardUnbindInitiate`): `unbindDelay = 0` (healthy hard lock, default) or `UNBIND_DELAY_SECONDS`; mandatory `7,776,000` s recovery unlocked if guard scheme is `TIER_3_QUARANTINED`; healthy `Guard` MAY `GuardUnbindCancel` or atomic `CancelAndRotateOwner` while `blockTimestamp < expiresAt`, `irrevocable == false`, and `quarantineEpoch` is unchanged |
+| Unilateral `Guard` authority | `VaultRevokeSignatures` (`Active` & `TIER_2_ANCHOR`) and `EvacuateToCold` (to immutable `coldRecoveryRecipient` only, before expiry while not quarantined) | Full `GuardedBucketOp` authority (§6, when `TIER_2_ANCHOR` and no pending recovery), `GuardUnbindCancel`, atomic `CancelAndRotateOwner`, and independent post-quantum recovery |
+| Cross-class conversion | **Forbidden** | **Forbidden** |
+
+**Non-convertibility invariant.** The protocol provides no transition path from
+Class B to Class A or from Class A to Class B. Moving funds from Class B to
+Class A requires completing the full native Class B unstake and withdrawal
+waiting period first, so Class A provides no bypass path for PoS maturity or
+withdrawal cooldowns.
+
+#### 13.2 State layout, storage namespace, and nonce isolation
+
+A single shared nonce incremented on every bucket mutation allows an adversarial
+or automated ECDSA caller (or IIP-59 auto-compounding) to front-run and
+repeatedly invalidate an offline-signed SLH-DSA cancel or rescue transaction.
+Draft 6 supersedes §4's `BucketGuard` with `BucketGuardV2` (retaining prefix
+`_bucketGuard = 9` for Class B) and adds dedicated native vault namespaces
+`_vaultBucket = 10` (for `VaultBucket`), `_vaultGuard = 11` (for Class A
+`BucketGuardV2`, avoiding key collision with `_bucketGuard = 9`), and
+`_vaultMeta = 12` (for the monotonic `uint64 totalVaultCount` starting at `0`):
+
+```protobuf
+message BucketGuardV2 {
+  uint32 algID                 = 1;  // 0x00000012 (SLH-DSA-SHA2-192s)
+  bytes  publicKey             = 2;  // 48 bytes; empty iff cleared/tombstone
+  uint32 bucketClass           = 3;  // 1 = CLASS_A_VAULT, 2 = CLASS_B_STAKING
+  uint64 generation            = 4;  // incremented on every key/owner change (bind, rotate, transfer, clear, close)
+  uint64 guardNonce            = 5;  // incremented ONLY by guard-authorized ops, VaultRevokeSignatures, EvacuateToCold, GuardUnbindCancel, & CancelAndRotateOwner
+  uint64 nextRequestId         = 6;  // starts at 1; monotonically incremented on every exit/unbind initiation (recoveryNonce)
+  uint64 boundHeight           = 7;
+  uint64 unbindDelay           = 8;  // immutable after bind: Class A = UNBIND_DELAY_SECONDS; Class B = 0 or UNBIND_DELAY_SECONDS
+  uint64 cancelCooldown        = 9;  // Class B only: earliest consensus timestamp (s) for non-quarantine GuardUnbindInitiate (POST_CANCEL_COOLDOWN = 86,400)
+  PendingUnbind pending        = 10; // absent unless an exit/unbind request is active
+  bytes  coldRecoveryRecipient = 11; // Class A immutable W-01 destination (20 bytes; mandatory unless owner is IIP-64 PQ_ONLY at creation)
+  bytes  rewardPinRecipient    = 12; // Class B optional W-04 guard-pinned reward recipient (20 bytes; empty if unpinned or autoStake-pinned)
+  bool   pinAutoStake          = 13; // Class B optional W-04 guard-enforced autoStake compounding flag
+}
+
+message PendingUnbind {
+  uint64 requestId       = 1; // assigned from nextRequestId (which increments to requestId + 1)
+  uint64 guardSchemeId   = 2; // checked uint16 schemeId snapshot of the authorization guard
+  bytes  owner           = 3; // 20-byte owner snapshot at initiation
+  bytes  payoutRecipient = 4; // Class A immutable settlement target: coldRecoveryRecipient if set, else PQ_ONLY owner
+  uint64 startedAt       = 5; // consensus block timestamp (seconds) via ctx.BlockCtx.BlockTimeStamp
+  uint64 expiresAt       = 6; // startedAt + UNBIND_DELAY_SECONDS (7,776,000), checked uint64 addition
+  uint64 quarantineEpoch = 7; // monotonic CipherRegistry (0x670001) quarantineEpoch snapshot at initiation
+  bool   irrevocable     = 8; // true if guardSchemeId was TIER_3_QUARANTINED at initiation
+}
+
+message VaultBucket {
+  uint64 vaultIndex = 1;      // assigned from totalVaultCount (starts at 0); never reused
+  bytes  owner      = 2;      // 20-byte address
+  bytes  amount     = 3;      // canonical minimal big-endian unsigned integer in Rau (no leading 0x00; empty iff 0)
+}
+```
+
+* **Class A storage and accounting:** Class A vault records use key
+  `_vaultBucket || uint64_be(vaultIndex)`, and their `BucketGuardV2` records use
+  key `_vaultGuard || uint64_be(vaultIndex)`. Vault balances are held in a
+  dedicated native protocol pool address `vaultPool = hash160("vaultPool")`
+  (derived identically to §6's native protocol addresses and added to the
+  forbidden `recipient`/`newOwner` protocol address list). `vaultPool` is
+  excluded from `totalStaked`, delegate voting power, and PoS reward
+  distribution, while remaining part of circulating supply accounting.
+* **Class A `W-01` creation & settlement invariants (anti-drain under classical
+  `secp256k1` break):** At `VaultCreate` (and `PQAssetVault.createVault`),
+  every Class A vault MUST satisfy **one** of:
+  1. `owner` is verified at execution position to have an active `IIP-64`
+     **`PQ_ONLY`** account policy in `PQKeyRegistry` (disabling all classical
+     ECDSA envelopes, inner signatures, and EIP-7702 delegated code paths), OR
+  2. The creation transcript (`VAULT_ACCEPT`) commits an immutable, non-zero
+     **`coldRecoveryRecipient`** (an unexposed hash-hidden cold `0x` address or
+     an `IIP-64` `PQ_ONLY` account, distinct from `owner`, `address(this)`, and
+     forbidden protocol addresses). Neither `Owner` nor `Guard` may alter
+     `coldRecoveryRecipient` after creation. When `coldRecoveryRecipient` is
+     set, `VaultFinalizeExit` MUST credit 100% of funds **exclusively to
+     `coldRecoveryRecipient`**, never to the classical `owner` or a
+     sponsor-selected address.
+  3. **Post-break `EvacuateToCold` escape:** When `coldRecoveryRecipient` is
+     committed, a healthy `SLH-DSA Guard` (`TIER_2_ANCHOR` at execution
+     position) MAY submit `EvacuateToCold` (in `Active` or during non-quarantined
+     `Unbinding` strictly before `expiresAt`) to sweep 100% of vault funds
+     exclusively to `coldRecoveryRecipient` and close the vault (`Closed`
+     tombstone), without requiring the compromised classical `owner` to
+     cooperate and without permitting `Guard` to redirect funds to any other
+     address. `EvacuateToCold` MUST fail if `pending` is `irrevocable == true`,
+     if `quarantineEpoch` changed, if the guard is `TIER_3_QUARANTINED`, or if
+     `blockTimestamp >= expiresAt` (preserving `IIP-67` quarantine recovery).
+* **Owner authentication & `Type 0x05` decoupling:** Owner-only and co-signed
+  actions MAY be authenticated either directly by the outer transaction sender
+  (`msg.sender == owner`) OR, under §13.8, via a detached inner owner signature
+  relayed inside a healthy IIP-64 `Type 0x05` sponsor envelope (`0x64000B`).
+  Detached inner owner authorization ensures that a third-party sponsor never
+  reads, reserves, or increments the owner's native account nonce, defeating
+  compromised-ECDSA nonce-griefing races against recovery initiation. An
+  unexposed hash-hidden `0x` account MAY execute `BindBucketGuard` /
+  `VaultCreate` via `Type 0x05` after (or atomically with) `IIP-64`
+  `registerWithProof`.
+* **Nonce & counter isolation (`guardNonce`, `nextRequestId`, `generation`):**
+  All counters are checked unsigned 64-bit integers; overflow rejects before
+  writes. `nextRequestId` serves as the per-object `recoveryNonce` and starts at
+  `1`, incrementing monotonically ONLY on `VaultInitiateExit` or
+  `GuardUnbindInitiate`. INITIATE MUST reserve generation headroom for
+  finalization (`generation < 2^64 - 1`). Owner-only actions (`DepositToStake`,
+  `AddDepositForCompound`, `VaultAddDeposit`, `VaultInitiateExit`,
+  `GuardUnbindInitiate`) and permissionless `FINALIZE` MUST NOT increment
+  `guardNonce`. On Class B, `DepositToStake` and compounding only increase
+  principal (meaning a pre-signed whole-bucket `WITHDRAW` will include later
+  deposits to the guard-chosen `recipient`); on Class A, `VaultWithdraw` signs
+  an explicit `amount`, so deposits cannot alter the authorized payout.
+* **Consensus-timestamp recovery clock (`7,776,000` s) and `quarantineEpoch`
+  non-cancellation:**
+  * Draft 5's `UNBIND_DELAY_BLOCKS = 3,110,400` was only a 2.5 s/block
+    approximation. Draft 6 mandates `UNBIND_DELAY_SECONDS = 7,776,000`
+    (`90 × 86,400`) elapsed **consensus seconds** via
+    `ctx.BlockCtx.BlockTimeStamp` (never host wall-clock `time.Now()`, and never
+    mutable block-count drift).
+  * `INITIATE` MUST snapshot `requestId`, `owner`, `generation`,
+    `guardSchemeId` (via checked `§13.8` adapter), and the guard's live
+    `quarantineEpoch` from `CipherRegistry` (`0x670001`), set `startedAt` to
+    `ctx.BlockCtx.BlockTimeStamp`, set `expiresAt = startedAt + 7,776,000`
+    using checked arithmetic, and set `irrevocable = true` if the guard is
+    currently `TIER_3_QUARANTINED`. An outstanding `PendingUnbind` MUST NOT be
+    overwritten, renewed, shortened, or extended.
+  * **Owner cancellation and owner-transfer cancellation MUST NOT be
+    supported.** While `pending` is active, **all ordinary mutations are
+    frozen**: deny all six `GuardedBucketOp` mutations (`UNSTAKE`, `WITHDRAW`,
+    `TRANSFER`, `CHANGE_CANDIDATE`, `RESTAKE`, `ROTATE`), all Class A ordinary
+    withdrawals/rotations/deposits (`VaultWithdraw`, `VaultRotateOwner`,
+    `VaultRotateGuard`, `VaultAddDeposit`), and all guard-only revocations
+    (`VaultRevokeSignatures`). This prevents transfers, rotations, nonce churn,
+    or restakes from indirectly cancelling, stalling, or delaying an admitted
+    recovery.
+  * **Class A cancellation MUST always fail** (including with a healthy guard).
+* **`GuardUnbindCancel(requestId)` exact branches (Class B only):** On Class B,
+  after checking live `CipherRegistry` (`0x670001`) eligibility (`TIER_2_ANCHOR`
+  required), signature over `GUARD_CANCEL` (bound to exact `generation`,
+  `guardNonce`, and `requestId`), `anchor`, and `deadline`,
+  `GuardUnbindCancel` evaluates these exhaustive, mutually exclusive branches:
+  1. `requestId >= nextRequestId` → revert `ErrFutureRequestId`.
+  2. `pending` present AND `pending.requestId == requestId` AND
+     `blockTimestamp < pending.expiresAt` AND `pending.irrevocable == false`
+     AND `currentQuarantineEpoch == pending.quarantineEpoch` → clear `pending`,
+     set `cancelCooldown = blockTimestamp + POST_CANCEL_COOLDOWN`
+     (`86,400` consensus seconds = 24 hours), and increment `guardNonce` by
+     `1`. Persist `cancelCooldown` across rotations, transfers, and tombstones
+     so counter churn cannot erase it. (If invoked as atomic
+     `CancelAndRotateOwner` / `CancelAndTransfer` under §13.4, atomically
+     rotate `owner` / transfer and optionally update `unbindDelay` / `guard`
+     in the same snapshot while still setting `POST_CANCEL_COOLDOWN`.)
+  3. `pending` present AND `pending.requestId == requestId` AND
+     (`pending.irrevocable == true` OR
+     `currentQuarantineEpoch != pending.quarantineEpoch`) → revert
+     `ErrGuardQuarantined` (a request initiated under quarantine or touched by
+     any subsequent quarantine permanently disables guard veto, even if a later
+     profile restores eligibility).
+  4. `pending` present AND `pending.requestId == requestId` AND
+     `blockTimestamp >= pending.expiresAt` → revert `ErrUnbindElapsed`.
+  5. `pending` present AND `pending.requestId != requestId` (stale
+     `requestId < pending.requestId`) → revert `ErrStaleRequestId` (MUST NOT
+     alter the active `pending` or `cancelCooldown`).
+  6. `pending` absent AND `requestId < nextRequestId` → fail deterministically
+     without state writes (or if configured idempotent for already-cleared
+     non-quarantined requests in legacy tooling, MUST still reject if guard is
+     quarantined; in Draft 6, repeated cancellation of a consumed request fails
+     cleanly with no writes so `guardNonce` cannot be burned after consumption).
+
+#### 13.3 Class A Vault state machine and operations
+
+Class A vaults enforce the following normative state transitions using
+`UNBIND_DELAY_SECONDS = 7,776,000` (consensus block timestamp in seconds):
+
+| State | Permitted Actions | Forbidden Actions |
+|---|---|---|
+| `Active` | `VaultAddDeposit` (owner), `VaultWithdraw` (co-signed), `VaultRotateOwner` (co-signed), `VaultRotateGuard` (co-signed), `VaultRevokeSignatures` (guard-only while `TIER_2_ANCHOR`), `EvacuateToCold` (guard-only while `TIER_2_ANCHOR` & `coldRecoveryRecipient` set), `VaultInitiateExit` (owner) | `VaultFinalizeExit`, any unilateral Guard withdrawal/transfer to arbitrary address, any Guard op while quarantined |
+| `Unbinding` | `EvacuateToCold` (guard-only strictly if `blockTimestamp < expiresAt`, `TIER_2_ANCHOR`, `irrevocable == false`, unchanged `quarantineEpoch`, and `coldRecoveryRecipient` set), `VaultFinalizeExit` (permissionless at `blockTimestamp >= expiresAt`, paying `payoutRecipient` = `coldRecoveryRecipient` or `PQ_ONLY` owner) | `VaultAddDeposit`, `VaultWithdraw`, `VaultRotateOwner`, `VaultRotateGuard`, `VaultRevokeSignatures`, `VaultInitiateExit`, any Owner or Guard cancellation/extension |
+| `Closed` | None (vault deleted; `BucketGuardV2` tombstone retained so `vaultIndex` and counters are never reused) | All actions (`ErrVaultClosed`) |
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "Active (Owner + Guard)" as Active
+    state "Unbinding (requestId, expiresAt)" as Unbinding
+    state "Closed (Deleted + Tombstone)" as Closed
+
+    [*] --> Active: VaultCreate (PQ_ONLY owner OR immutable coldRecoveryRecipient + Guard PoP)
+    Active --> Active: VaultAddDeposit / Co-signed Partial VaultWithdraw / VaultRotateOwner / VaultRotateGuard / Guard VaultRevokeSignatures
+    Active --> Closed: Co-signed Full VaultWithdraw (to recipient)
+    Active --> Closed: Guard EvacuateToCold (100% to coldRecoveryRecipient)
+    Active --> Unbinding: Owner VaultInitiateExit (T+7,776,000s, quarantineEpoch snapshot)
+    Unbinding --> Closed: Guard EvacuateToCold (non-quarantined, pre-expiry, 100% to coldRecoveryRecipient)
+    Unbinding --> Closed: VaultFinalizeExit (blockTimestamp >= expiresAt, 100% to payoutRecipient)
+    Closed --> [*]
+```
+
+Normative rules for Class A:
+
+1. **Creation, `W-01` custody precondition, minimum balance, and race-free Proof
+   of Possession (PoP).** `VaultCreate` MUST carry an initial deposit
+   `>= MIN_VAULT_BALANCE` (set in `ParamsV2` to prevent dust-vault state spam)
+   and a `Guard` SLH-DSA `acceptSig` (PoP) over `VAULT_ACCEPT`, passing §13.8
+   execution-position `CipherRegistry` (`0x670001`) eligibility (`TIER_2_ANCHOR`).
+   Under `W-01`, `VaultCreate` MUST ALSO enforce either (a) `owner` has an active
+   `IIP-64` `PQ_ONLY` account policy at execution position, OR (b) a non-zero,
+   immutable `coldRecoveryRecipient` (hash-hidden cold `0x` or `PQ_ONLY` account)
+   is committed in `VAULT_ACCEPT` (reverting `ErrUnsafeClassACustody` otherwise).
+   To avoid offline signing races against global `totalVaultCount`, `VaultCreate`'s
+   `VAULT_ACCEPT` binds to `vaultIndex = 0`, `owner`, `coldRecoveryRecipient`,
+   and `ownerTxNonce` (the exact account nonce of the `VaultCreate` outer
+   transaction, known offline, or via `Type 0x05` after `registerWithProof`),
+   with `generation = 1`, `unbindDelay = UNBIND_DELAY_SECONDS`, `algID`,
+   `publicKey`, and `callHash = 0^64`.
+2. **Co-signed operations (requiring `Owner` authorization + execution-position
+   `TIER_2_ANCHOR` `Guard` SLH-DSA signature over `VAULT_CALL`, permitted ONLY
+   in `Active`):**
+   * `VaultWithdraw(amount, recipient)` (`op = 1`): transfers an explicit
+     `amount` (`> 0` and `<= balance`) atomically to `recipient` (MUST NOT be
+     zero address, `vaultPool`, or any native protocol address listed in §6)
+     with zero protocol waiting period. If
+     `0 < balance - amount < MIN_VAULT_BALANCE`, the action MUST revert with
+     `ErrBelowMinBalance`. If `balance - amount == 0`, the vault transitions to
+     `Closed` (deleting `VaultBucket` and writing a tombstone).
+   * `VaultRotateOwner(newOwner)` (`op = 2`): atomically updates `owner` (MUST
+     differ from current `owner`, non-zero, not a native protocol address, and
+     if `coldRecoveryRecipient` is empty, `newOwner` MUST already be `PQ_ONLY`)
+     and increments `generation` and `guardNonce`. `coldRecoveryRecipient`
+     remains immutable.
+   * `VaultRotateGuard(newGuard)` (`op = 3`): verifies incoming guard is
+     `TIER_2_ANCHOR` via §13.8, validates its `VAULT_ACCEPT` PoP (using the
+     actual `vaultIndex`, `ownerTxNonce = 0`, and `callHash = SHA-512(VAULT_CALL)`),
+     and increments `generation` and `guardNonce`.
+3. **Unilateral `Owner` actions:**
+   * `VaultAddDeposit`: caller MUST be `owner`; permitted ONLY in `Active`.
+     **MUST revert with `ErrVaultUnbinding` in `Unbinding`** so fresh deposits
+     cannot inherit an already-elapsed cooldown window.
+   * `VaultInitiateExit`: authenticated by `owner` (outer sender or detached
+     inner signature over `IoTeX-PQ-Vault-Recovery-v1` via a healthy `Type 0x05`
+     sponsor). Transitions `Active -> Unbinding` with `requestId = nextRequestId`,
+     `nextRequestId += 1`, `payoutRecipient = (coldRecoveryRecipient != 0 ?
+     coldRecoveryRecipient : owner)`, `startedAt = blockTimestamp`, `expiresAt =
+     startedAt + UNBIND_DELAY_SECONDS`, `quarantineEpoch` snapshotted from
+     `0x670001`, and `irrevocable = (tier == TIER_3_QUARANTINED)`. Reserves
+     `generation < 2^64 - 1`. Reverts with `ErrAlreadyUnbinding` if already
+     `Unbinding`.
+   * `VaultFinalizeExit`: callable by **any** account once
+     `blockTimestamp >= expiresAt` (regardless of registry tier or sponsor
+     identity). Credits the entire remaining balance **exclusively to the
+     recorded `payoutRecipient` (`coldRecoveryRecipient` when set, otherwise the
+     verified `PQ_ONLY` `owner` snapshot — NEVER an exposed classical ECDSA
+     owner)** and **permanently closes and deletes the `VaultBucket`** while
+     retaining a `BucketGuardV2` tombstone (`algID = 0`, `publicKey = empty`,
+     `generation += 1`, `pending = nil`, `guardNonce` and `nextRequestId`
+     preserved).
+   * Owner-initiated `VaultCancelExit` is forbidden in Draft 6 to eliminate
+     indirect recovery-stall and nonce-churn vectors.
+4. **Unilateral `Guard` actions:**
+   * `VaultRevokeSignatures` (`op = 4`): permitted ONLY in `Active` when the
+     guard scheme is `TIER_2_ANCHOR`. `Guard` MAY unilaterally increment
+     `guardNonce` (submitted by any gas sponsor) to invalidate outstanding
+     unexecuted pre-signed ops. MUST NOT move funds or alter `owner`.
+   * `EvacuateToCold` (`op = 5`, `W-01` post-break emergency escape): permitted
+     in `Active`, OR in `Unbinding` strictly when `blockTimestamp < expiresAt`,
+     `pending.irrevocable == false`, AND `currentQuarantineEpoch ==
+     pending.quarantineEpoch`. Requires non-empty immutable
+     `coldRecoveryRecipient`, execution-position `TIER_2_ANCHOR` `Guard` SLH-DSA
+     signature over `VAULT_CALL` (binding `vaultIndex`, `generation`,
+     `guardNonce`, `coldRecoveryRecipient`, and active `pending.requestId` if
+     `Unbinding`), and atomically transfers **100%** of remaining vault balance
+     exclusively to `coldRecoveryRecipient` and closes the vault (`Closed`
+     tombstone, `generation += 1`, `guardNonce += 1`). Must fail closed on any
+     quarantine condition so `IIP-67` delayed recovery is never bypassed.
+   * All other unilateral `Guard` actions MUST fail with `ErrUnauthorizedOperator`.
+
+#### 13.4 Class B recovery, quarantine exception, IIP-59 isolation, and IIP-68 composition
+
+For Class B (personal staking buckets), Draft 6 preserves Draft 4's
+`unbindDelay = 0` (healthy hard lock) as the default and supports an opt-in
+`unbindDelay = UNBIND_DELAY_SECONDS` (`7,776,000` s) healthy recovery policy
+selected immutably at `BindBucketGuard` time (committed inside `ACCEPT` PoP).
+In addition, from `QSBHarmonizeHeight`, **if the bucket's guard scheme enters
+`TIER_3_QUARANTINED` in `CipherRegistry` (`0x670001`), delayed 90-day recovery
+is mandatory even for previously hard-locked (`unbindDelay = 0`) Class B
+buckets** (`irrevocable = true`); healthy hard locks remain intact.
+
+* **Deterministic consensus-timestamp boundary & `W-02` cancel-loop defense:**
+  Using `ctx.BlockCtx.BlockTimeStamp`:
+  * `GuardUnbindInitiate` (owner-authenticated via outer sender or detached
+    `IoTeX-PQ-Bucket-Recovery-v1` signature under a healthy `Type 0x05` sponsor;
+    no active `pending`; `generation < 2^64 - 1`):
+    * **Quarantine path (`TIER_3_QUARANTINED`):** Bypasses opt-out (`unbindDelay == 0`)
+      and `cancelCooldown` unconditionally, creating `PendingUnbind` with
+      `irrevocable = true`.
+    * **Healthy opt-in path (`TIER_2_ANCHOR`):** Requires `unbindDelay > 0` AND
+      `blockTimestamp >= cancelCooldown` (checked timestamp arithmetic),
+      creating `PendingUnbind` with `irrevocable = false`.
+    * Both paths set `requestId = nextRequestId`, `nextRequestId += 1`,
+      `startedAt = blockTimestamp`, `expiresAt = startedAt + 7,776,000`, and
+      `quarantineEpoch` snapshot.
+  * `GuardUnbindCancel(requestId)` (guard-signed over `GUARD_CANCEL`,
+    sponsorable) is valid iff `blockTimestamp < pending.expiresAt`, the guard is
+    currently `TIER_2_ANCHOR`, `pending.irrevocable == false`, AND
+    `currentQuarantineEpoch == pending.quarantineEpoch`. It clears `pending`,
+    increments `guardNonce`, and sets `cancelCooldown = blockTimestamp +
+    POST_CANCEL_COOLDOWN` (`86,400` consensus seconds = 24 hours), persisted
+    across rotations, transfers, and tombstones so a compromised ECDSA key
+    cannot trap the bucket in an alternating `INITIATE`/`CANCEL` liveness loop.
+  * **Atomic `CancelAndRotateOwner` (and `CancelAndTransfer`, `W-02`):** A
+    healthy `SLH-DSA Guard` (`TIER_2_ANCHOR`) MAY execute `CancelAndRotateOwner`
+    (or `CancelAndTransfer`) while `PendingUnbind` is active (`blockTimestamp <
+    pending.expiresAt`, `pending.irrevocable == false`, `currentQuarantineEpoch
+    == pending.quarantineEpoch`, signed under `IoTeX-PQ-Bucket-CancelEscape-v1`
+    plus incoming `ACCEPT_B_V2` PoP if installing a replacement guard). In a
+    single atomic snapshot—only after verifying all preconditions and `IIP-68`
+    encumbrance checks (note: `OPEN`/`WON` `IIP-68` buckets forbid transfer, so
+    `CancelAndRotateOwner` is the permitted escape without changing principal or
+    lock `L`)—it clears `pending`, rotates `owner` to a clean `PQ_ONLY` or
+    unexposed cold address (and optionally disables `unbindDelay = 0`, updates
+    `guard`, or preserves/updates `rewardPin`), sets `cancelCooldown =
+    blockTimestamp + POST_CANCEL_COOLDOWN` (`86,400` s), and increments
+    `guardNonce` and `generation` once. Any failure rolls back cleanly,
+    preserving `pending` and all counters.
+  * `GuardUnbindFinalize` (permissionless, requiring no owner/guard signature
+    and no account nonce) is valid iff `blockTimestamp >= pending.expiresAt` AND
+    the bucket passes the `IIP-68` `BountyGuard` non-bypass rule below. It
+    transitions `BucketGuardV2` to a tombstone (`algID = 0`, `publicKey = empty`,
+    `generation += 1`, `pending = nil`, `guardNonce`, `nextRequestId`, and
+    `cancelCooldown` retained), restoring owner staking control.
+* **Pending-request freeze on Class B:** While `PendingUnbind` is active, **all
+  ordinary `GuardedBucketOp` mutations (`UNSTAKE`, `WITHDRAW`, `TRANSFER`,
+  `CHANGE_CANDIDATE`, `RESTAKE`, `ROTATE`, `SET_REWARD_PIN`) are denied**
+  (only healthy `GuardUnbindCancel` or atomic `CancelAndRotateOwner` /
+  `CancelAndTransfer` may resolve a non-quarantined pending request). This
+  ensures no ordinary mutation can indirectly cancel or delay recovery.
+  Re-binding a cleared Class B tombstone preserves `generation`, `guardNonce`,
+  `nextRequestId`, and `cancelCooldown`, and sets a fresh immutable
+  `unbindDelay` committed in the new `ACCEPT` PoP.
+* **Independence from PoS timers and `IIP-68` `BountyGuard` non-bypass:**
+  Completing `GuardUnbindFinalize` on Class B clears only the guard; it does
+  NOT withdraw principal, begin an unstake, or bypass native staking maturity,
+  `autoStake`, or the native withdrawal waiting period. Furthermore, **Class B
+  buckets encumbered by an active `IIP-68` `BountyGuard` lock (`OPEN` or
+  `WON`) CANNOT bypass `lockUntilBlock` (`L`) or pending bounty commitments via
+  `GuardUnbindFinalize`**:
+  * The `7,776,000`-second recovery timer and the bounty height lock `L` are
+    independent; neither truncates the other.
+  * An `OPEN` bounty can be recovery-closed only at `height >= L` after bounded
+    pruning leaves zero live commitments; a `WON` bounty CANNOT be
+    recovery-closed and MUST wait for permissionless `RELEASE` to `PAID` at
+    `height >= L` (preserving winner escrow). Recovery may affect only residual
+    owner balances thereafter and MUST obey ordinary Class B maturity and
+    withdrawal delays. Quarantine of the bounty challenge scheme alone does NOT
+    quarantine the authorization guard.
+* **IIP-59 auto-compounding, `DepositToStake`, and `W-04` guarded `rewardRecipient`
+  pinning:** While a Class B bucket has an active `PendingUnbind`,
+  `DepositToStake` and IIP-59 `AddDepositForCompound` remain permitted,
+  increasing only protected principal and preserving `pending`, `guardNonce`,
+  `nextRequestId`, `expiresAt`, candidate, duration, and `autoStake` settings
+  (never reverting an epoch reward batch and never altering voting/reward
+  eligibility). Additionally, under `W-04(c)`, Class B `BindBucketGuard`
+  (`ACCEPT_B_V2`), `SET_REWARD_PIN` (`GuardedBucketOp` `op = 7`), and
+  `CancelAndRotateOwner` MAY pin a bucket's reward routing (`pinAutoStake = true`
+  enforced compounding into the guarded bucket, or an explicit hash-hidden /
+  `PQ_ONLY` `rewardPinRecipient`). When pinned, shared reward accounting and
+  settlement layers MUST enforce the per-bucket pin (rejecting or ignoring
+  ECDSA account-level `SetVoterRewardDestination` / AutoDeposit overrides for
+  that bucket and segregating attribution from any unguarded buckets owned by
+  the same account). Quarantine cannot redirect already-earned liabilities or
+  `IIP-68` winner escrow, and `TRANSFER` / `CancelAndRotateOwner` must either
+  preserve or explicitly update the pin via `ACCEPT`.
+* **Post-quantum destination alignment (IIP-64):** Under `ParamsV1`/`ParamsV2`,
+  `GuardedBucketOp` credits 20-byte addresses. Full end-to-end post-quantum
+  migration of Class B funds relies on IIP-64 (`Type 0x05` accounts) or
+  migrating into a newly guarded bucket; future parameter versions MAY admit
+  extended IIP-64 address formats directly in `recipient` without changing the
+  length-prefixed transcript layout (§6).
+
+#### 13.5 Class A and Draft 6 transcript domain separation
+
+Class A, Class B recovery, and companion ERC-20 vaults use dedicated FIPS 205
+contexts distinct from §7 (`CALL`/`ACCEPT`), preventing any cross-class or
+cross-purpose signature replay:
+
+| Message | Signed by | `ctx` (ASCII) |
+|---|---|---|
+| `VAULT_CALL` | Class A `Guard` key (SLH-DSA) | `IoTeX-PQ-Vault-Call-v1` (22 bytes) |
+| `VAULT_ACCEPT` | incoming Class A `Guard` key (SLH-DSA) | `IoTeX-PQ-Vault-Accept-v1` (24 bytes) |
+| `GUARD_CANCEL` | Class B `Guard` key (SLH-DSA) | `IoTeX-PQ-Bucket-Cancel-v1` (25 bytes) |
+| `GUARD_CANCEL_ESCAPE` | Class B `Guard` key (SLH-DSA, `W-02`) | `IoTeX-PQ-Bucket-CancelEscape-v1` (31 bytes) |
+| `BUCKET_RECOVERY` | detached Class B `Owner` auth (IIP-64) | `IoTeX-PQ-Bucket-Recovery-v1` (27 bytes) |
+| `VAULT_RECOVERY` | detached Class A `Owner` auth (IIP-64) | `IoTeX-PQ-Vault-Recovery-v1` (26 bytes) |
+| `ERC20_VAULT_CALL` | `PQAssetVault` `Guard` / detached auth (§13.7) | `IoTeX-PQ-ERC20Vault-v1` (20 bytes) |
+
+Using the canonical big-endian encoding rules of §7 (where `(N)` always denotes
+exact byte width, `uint256` is fixed 32-byte big-endian, and `bytes(x)` is
+`uint32_be(len(x)) || x`; `bucketClass` is `uint32` with value `1` for Class A
+and `2` for Class B):
+
+```
+VAULT_CALL      = qsbDomain(32) || uint32 bucketClass || uint64 vaultIndex
+                || owner(20) || guardKeyID(32) || uint64 generation
+                || uint64 guardNonce || uint64 deadline
+                || uint64 anchorHeight || anchorHash(32) || uint32 op
+                || uint256 amount || bytes(recipient) || bytes(newOwner)
+                || uint8 hasNewGuard || [uint32 algID || bytes(publicKey)]   // iff hasNewGuard == 0x01
+                || bytes(sponsor)
+
+VAULT_ACCEPT    = qsbDomain(32) || uint32 bucketClass || uint64 vaultIndex
+                || uint64 ownerTxNonce || uint64 newGeneration || resultingOwner(20)
+                || bytes(coldRecoveryRecipient) || uint64 unbindDelay
+                || uint32 algID || bytes(publicKey) || callHash(64)
+
+ACCEPT_B_V2     = qsbDomain(32) || uint32 bucketClass || uint64 bucketIndex
+                || uint64 newGeneration || resultingOwner(20) || uint64 unbindDelay
+                || uint8 pinAutoStake || bytes(rewardPinRecipient)
+                || uint32 algID || bytes(publicKey) || callHash(64)
+
+GUARD_CANCEL    = qsbDomain(32) || uint32 bucketClass || uint64 bucketIndex
+                || uint64 generation || uint64 guardNonce || uint64 requestId
+                || uint64 deadline || uint64 anchorHeight || anchorHash(32)
+                || bytes(sponsor)
+
+GUARD_CANCEL_ESCAPE = qsbDomain(32) || uint32 bucketClass || uint64 bucketIndex
+                    || uint64 generation || uint64 guardNonce || uint64 requestId
+                    || uint8 escapeMode || bytes(newOwner) || uint64 newUnbindDelay
+                    || uint8 hasNewGuard || [uint32 algID || bytes(publicKey)]
+                    || uint8 pinAutoStake || bytes(rewardPinRecipient)
+                    || uint64 deadline || uint64 anchorHeight || anchorHash(32)
+                    || bytes(sponsor)
+
+BUCKET_RECOVERY = qsbDomain(32) || uint32 bucketClass || uint64 bucketIndex
+                || owner(20) || uint64 generation || uint64 nextRequestId
+                || uint32 recoveryOp || bytes(sponsor) || uint64 anchorHeight
+                || anchorHash(32) || uint64 deadline
+
+VAULT_RECOVERY  = qsbDomain(32) || uint32 bucketClass || uint64 vaultIndex
+                || owner(20) || uint64 generation || uint64 nextRequestId
+                || uint32 recoveryOp || bytes(sponsor) || uint64 anchorHeight
+                || anchorHash(32) || uint64 deadline
+```
+
+* **`VAULT_CALL` `op` values and field rules:** `1 = VAULT_WITHDRAW`,
+  `2 = VAULT_ROTATE_OWNER`, `3 = VAULT_ROTATE_GUARD`,
+  `4 = VAULT_REVOKE_SIGNATURES`, `5 = VAULT_EVACUATE_TO_COLD` (`recipient` MUST
+  equal the immutable `coldRecoveryRecipient` committed at creation; `amount`
+  is unused/zero because 100% of remaining vault balance is swept). Unused
+  op-specific fields MUST be empty/zero (rejected in stateless validation,
+  matching §9.1); `hasNewGuard` MUST be `0x00` or `0x01` (and `0x01` only for
+  `op = 3`). `deadline`, `anchorHeight`, and `anchorHash` enforce the exact
+  normative checks of §6 and §9.2. For co-signed ops (`op = 1, 2, 3`), `sponsor`
+  follows §6's explicit-sponsor or bearer binding when paired with a detached
+  inner owner signature (or equals `owner` when owner-submitted); for guard-only
+  `op = 4`, `op = 5`, `GUARD_CANCEL`, and `GUARD_CANCEL_ESCAPE`, `sponsor`
+  follows §6's arbitrary-sponsor / bearer rules.
+* **`VAULT_ACCEPT.callHash`:** `0^64` (64 zero bytes) for `VaultCreate` (with
+  `vaultIndex = 0` and `ownerTxNonce` = outer tx nonce); `SHA-512(VAULT_CALL)`
+  for `VaultRotateGuard` (with actual `vaultIndex` and `ownerTxNonce = 0`).
+* **Per-operation state write-set (normative):**
+
+| Operation | `owner` | `publicKey` | `generation` | `guardNonce` | `nextRequestId` | `pending` | `cancelCooldown` |
+|---|---|---|---|---|---|---|---|
+| `VaultCreate` | set | set | `1` | `0` | `1` | `nil` | `0` |
+| `VaultAddDeposit` | — | — | — | — | — | `nil` | — |
+| `VaultWithdraw` (partial, `Active` only) | — | — | — | `+1` | — | `nil` | — |
+| `VaultWithdraw` (full, `Active` only) | deleted | `empty` | `+1` | `+1` | — | `nil` | — |
+| `VaultRotateOwner` (`Active` only) | `newOwner` | — | `+1` | `+1` | — | `nil` | — |
+| `VaultRotateGuard` (`Active` only) | — | `newKey` | `+1` | `+1` | — | `nil` | — |
+| `VaultRevokeSignatures` (`Active` only) | — | — | — | `+1` | — | `nil` | — |
+| `EvacuateToCold` (`Active` or pre-expiry non-quarantined `Unbinding`) | deleted | `empty` | `+1` | `+1` | — | `nil` | — |
+| `VaultInitiateExit` | — | — | — | — | `+1` | set | — |
+| `VaultFinalizeExit` (pays `payoutRecipient`) | deleted | `empty` | `+1` | — | — | `nil` | — |
+| `GuardUnbindInitiate` (B) | — | — | — | — | `+1` | set | — |
+| `GuardUnbindCancel` (B, active & eligible) | — | — | — | `+1` | — | `nil` | `ts+86400` |
+| `CancelAndRotateOwner` / `CancelAndTransfer` (B, active & eligible) | `newOwner` | opt. `newKey` | `+1` | `+1` | — | `nil` | `ts+86400` |
+| `GuardUnbindFinalize` (B) | — | `empty` | `+1` | — | — | `nil` | — |
+| Class B `ROTATE` / `TRANSFER` / `WITHDRAW` (`pending == nil`) | per §9.4 | per §9.4 | `+1` (or del) | `+1` | — | `nil` | — |
+
+New Draft 5/6 receipt statuses (to be allocated in `iotex-proto` alongside
+§9.5): `ErrClassMismatch`, `ErrVaultUnbinding`, `ErrVaultClosed`,
+`ErrAlreadyUnbinding`, `ErrUnbindNotElapsed`, `ErrUnbindElapsed`,
+`ErrCancelCooldown`, `ErrStaleRequestId`, `ErrFutureRequestId`,
+`ErrBelowMinBalance`, `ErrGuardQuarantined`, `ErrPendingRecoveryFreeze`,
+`ErrBountyEncumbered`, `ErrUnsafeClassACustody`. Default Draft 6 parameters
+(`UNBIND_DELAY_SECONDS = 7,776,000`, `POST_CANCEL_COOLDOWN = 86,400`,
+`MIN_VAULT_BALANCE = 100 IOTX` = `10^20` Rau), `QSBSizeV2` entries, protobuf
+oneof IDs, ABI selectors, and updated test vectors MUST be finalized in `ParamsV2`
+and `assets/iip-qsb/vectors/` before this IIP leaves Draft.
+
+* **Mempool pre-verification and `eth_estimateGas` preflight (non-consensus):**
+  The mempool admission policy of §9.6 extends to all Class A vault and Class B
+  recovery actions: nodes SHOULD execute cheap state/counter/anchor/tier checks
+  followed by SLH-DSA verification before admitting or gossiping 16–32 KB
+  actions. Similarly, Web3 `eth_estimateGas` SHOULD run the same read-only
+  preflight check and return an explicit RPC error for deterministically failing
+  vault/guard calls rather than returning intrinsic gas. Web3 clients MUST check
+  `receipt.status == 1` for success (native rejections may surface non-zero
+  IoTeX `ReceiptStatus` codes such as `216–221`).
+
+#### 13.6 Adversarial model summary
+
+At the protocol layer, the chain observes only two cryptographic principals —
+`Owner` and `Guard (SLH-DSA)` — across four failure/adversary states, plus
+`CipherRegistry` quarantine:
+
+1. **Compromised or adversarial `Owner`:** On Class B with a healthy guard,
+   `Guard` cancels malicious recovery requests (`Guard > Owner`) and may
+   atomically escape via `CancelAndRotateOwner` / `CancelAndTransfer`, while
+   `POST_CANCEL_COOLDOWN` (`86,400` s) blocks alternating `INITIATE`/`CANCEL`
+   liveness griefing. On Class A (`W-01`), because `VaultCreate` requires either
+   an `IIP-64` `PQ_ONLY` owner OR an immutable `coldRecoveryRecipient` (plus
+   pre-expiry `EvacuateToCold` signed by the healthy `SLH-DSA Guard`), a
+   compromised classical `secp256k1` owner can **never** drain a Class A vault
+   via uncancellable 90-day exit, while `Guard` still can never redirect funds
+   to an arbitrary address. Compromised ECDSA outer-account-nonce griefing
+   against recovery relay is eliminated by detached inner owner signatures over
+   healthy `Type 0x05` sponsors (§13.8). Note the fundamental impossibility when
+   both credentials fail (or after owner compromise plus guard quarantine):
+   when two actors can produce the same valid owner credential and the guard is
+   ineffective, an owner-only delayed exit available to the honest actor is
+   equally available to the holder of the compromised owner credential after the
+   same 90-day delay (unless `coldRecoveryRecipient` is a distinct cold
+   credential).
+2. **Adversarial or quarantined `Guard`:** On Class A, `Guard` cannot move
+   funds, alter `owner`, or extend/cancel the T+90-day cooldown (`Owner >
+   Guard`). Across both classes, if the guard scheme enters
+   `TIER_3_QUARANTINED` in `CipherRegistry` (`0x670001`), mathematical signature
+   validity is overridden immediately: the quarantined guard loses all
+   movement, rotation, transfer, revocation, and recovery-cancellation authority
+   (`quarantineEpoch` permanently disables veto for any affected request).
+3. **Unavailable / lost `Guard`:** On Class A (and Class B when `unbindDelay > 0`
+   or under `TIER_3_QUARANTINED`), `Owner` recovers control after `7,776,000`
+   consensus seconds, eliminating permanent deadlock.
+4. **Lost / deprecated `Owner` (CRQC availability):** On Class B with a healthy
+   `TIER_2_ANCHOR` guard, `Guard` retains full independent authority to manage
+   and migrate funds without an ECDSA signature. On Class A, losing the `Owner`
+   credential permanently freezes the vault (by design, preventing unilateral
+   external custodian seizure).
+
+#### 13.7 Multi-asset `ERC-20` Co-Custody Vault profile (`IPQAssetVault`, canonical companion contract)
+
+To extend Class A Co-Custody Vault protection beyond native `IOTX` to **natively
+issued `ERC-20` tokens on IoTeX** (including native stablecoins, tokenized
+real-world assets, and institutional, DePIN, or AI-agent treasury tokens) —
+settled purely on IoTeX Layer-1 without external custody wrappers — Draft 6
+specifies a deterministic, non-upgradeable canonical companion EVM contract
+profile **`PQAssetVault`** deployed at:
+
+```
+PQ_ASSET_VAULT_ADDR = 0x0000000000000000000000000000000000650001
+```
+
+`PQAssetVault` implements the normative `IPQAssetVault` interface below,
+dispatching SLH-DSA (`0x0012`) guard signature verification through the IIP-64
+account-abstraction precompile (`0x000000000000000000000000000000000064000B`,
+shorthand `0x64000B`) and querying `CipherRegistry`
+(`0x0000000000000000000000000000000000670001`, shorthand `0x670001`) at
+execution position before granting any guard authority.
+
+```solidity
+// SPDX-License-Identifier: CC0-1.0
+pragma solidity ^0.8.24;
+
+interface IPQAssetVault {
+    enum VaultState {
+        None,
+        Active,
+        Unbinding,
+        Closed
+    }
+
+    struct VaultView {
+        VaultState state;
+        address owner;
+        address coldRecoveryRecipient; // immutable W-01 destination (zero iff owner was PQ_ONLY at creation)
+        uint32 algID;          // checked to uint16 schemeId == 0x0012
+        bytes guardPubKey;     // 48-byte SLH-DSA-SHA2-192s public key
+        uint64 generation;
+        uint64 ownerNonce;     // detached inner owner recovery/co-sign nonce
+        uint64 guardNonce;     // guard-authorized op & revocation nonce
+        uint64 nextRequestId;  // monotonic per-vault recovery sequence
+    }
+
+    struct PendingExit {
+        bool active;
+        uint64 requestId;
+        uint16 guardSchemeId;
+        address ownerSnapshot;
+        address payoutRecipient; // coldRecoveryRecipient if non-zero, else PQ_ONLY ownerSnapshot
+        uint64 startedAt;
+        uint64 expiresAt;        // startedAt + 7,776,000 consensus seconds
+        uint64 quarantineEpoch;  // CipherRegistry (0x670001) epoch snapshot
+        bool irrevocable;
+    }
+
+    event AssetVaultCreated(uint64 indexed vaultId, address indexed owner, address indexed coldRecoveryRecipient, bytes32 guardKeyID, uint32 algID);
+    event AssetDeposited(uint64 indexed vaultId, address indexed token, address indexed sender, uint256 netAmount);
+    event AssetWithdrawn(uint64 indexed vaultId, address indexed token, address indexed recipient, uint256 netAmount, uint64 guardNonce);
+    event AssetEvacuatedToCold(uint64 indexed vaultId, address indexed coldRecoveryRecipient, address[] tokens, uint64 guardNonce);
+    event AssetExitInitiated(uint64 indexed vaultId, uint64 indexed requestId, address indexed payoutRecipient, uint64 expiresAt, uint64 quarantineEpoch);
+    event AssetExitFinalized(uint64 indexed vaultId, uint64 indexed requestId, address indexed payoutRecipient, address[] tokens);
+
+    function createVault(
+        uint32 algID,
+        bytes calldata guardPubKey,
+        bytes calldata acceptSig,
+        address coldRecoveryRecipient,
+        address initialToken,
+        uint256 initialAmount
+    ) external returns (uint64 vaultId);
+
+    function depositERC20(uint64 vaultId, address token, uint256 amount) external;
+
+    function withdrawERC20(
+        uint64 vaultId,
+        address token,
+        address recipient,
+        uint256 amount,
+        uint64 anchorHeight,
+        bytes32 anchorHash,
+        uint64 deadline,
+        address sponsor,
+        bytes calldata ownerAuthSig,
+        bytes calldata guardSig
+    ) external;
+
+    function rotateGuard(
+        uint64 vaultId,
+        uint32 newAlgID,
+        bytes calldata newGuardPubKey,
+        bytes calldata newAcceptSig,
+        uint64 anchorHeight,
+        bytes32 anchorHash,
+        uint64 deadline,
+        address sponsor,
+        bytes calldata ownerAuthSig,
+        bytes calldata guardCallSig
+    ) external;
+
+    function revokeGuardSignatures(
+        uint64 vaultId,
+        uint64 anchorHeight,
+        bytes32 anchorHash,
+        uint64 deadline,
+        address sponsor,
+        bytes calldata guardSig
+    ) external;
+
+    function evacuateToCold(
+        uint64 vaultId,
+        address[] calldata tokens,
+        uint64 anchorHeight,
+        bytes32 anchorHash,
+        uint64 deadline,
+        address sponsor,
+        bytes calldata guardSig
+    ) external;
+
+    function initiateExit(
+        uint64 vaultId,
+        uint64 anchorHeight,
+        bytes32 anchorHash,
+        uint64 deadline,
+        address sponsor,
+        bytes calldata ownerAuthSig
+    ) external returns (uint64 requestId);
+
+    function finalizeExit(uint64 vaultId, address[] calldata tokens) external;
+
+    function vaultView(uint64 vaultId) external view returns (VaultView memory);
+    function pendingExit(uint64 vaultId) external view returns (PendingExit memory);
+    function tokenBalance(uint64 vaultId, address token) external view returns (uint256);
+}
+```
+
+Normative invariants for `PQAssetVault`:
+
+1. **Exact Class A state machine, `W-01` custody precondition, and recovery
+   parity:** `PQAssetVault` enforces `Active → Unbinding → Closed`. At
+   `createVault`, the vault MUST either have an `IIP-64` `PQ_ONLY` `owner`
+   (verified in `PQKeyRegistry`) OR commit an immutable, non-zero
+   `coldRecoveryRecipient` (hash-hidden cold `0x` or `PQ_ONLY` account,
+   distinct from `owner` and `address(this)`). In `Active`, co-signed
+   `withdrawERC20` executes at **T+0** for explicit `(token, recipient, amount)`
+   with `owner` + `Guard` authorization. `evacuateToCold` (authorized solely by
+   the healthy `TIER_2_ANCHOR` `SLH-DSA Guard` in `Active`, or in `Unbinding`
+   strictly before `expiresAt` when `irrevocable == false` and
+   `quarantineEpoch` is unchanged) sweeps 100% of held balances in `tokens`
+   exclusively to `coldRecoveryRecipient` and closes the vault (`Closed`
+   tombstone), closing the `W-01` 90-day classical ECDSA drain vector without
+   allowing `Guard` to redirect funds to an arbitrary address. `initiateExit`
+   starts a mandatory **T+90-day** (`UNBIND_DELAY_SECONDS = 7,776,000` via
+   `block.timestamp`, which equals `ctx.BlockCtx.BlockTimeStamp` on IoTeX EVM),
+   snapshots `owner`, `payoutRecipient` (`coldRecoveryRecipient` when non-zero,
+   otherwise the verified `PQ_ONLY` `owner`), `generation`, and `CipherRegistry`
+   (`0x670001`) `quarantineEpoch`, sets `irrevocable`, and freezes
+   `depositERC20`, `withdrawERC20`, `rotateGuard`, and `revokeGuardSignatures`
+   while `Unbinding`. `Guard` MUST NOT cancel or extend `expiresAt`, and owner
+   cancellation is forbidden. At `block.timestamp >= expiresAt`,
+   `finalizeExit(vaultId, tokens)` may be called permissionlessly by any
+   `Type 0x05` or EOA sponsor, sweeping all held balances in `tokens`
+   exclusively to `payoutRecipient` (`coldRecoveryRecipient` when set) and
+   transitioning the vault to `Closed` once all tracked token balances reach
+   zero (retaining a permanent tombstone so `vaultId` and counters never reset).
+2. **Split nonce isolation (`ownerNonce`, `guardNonce`, `requestId`):**
+   `ownerNonce` increments only on owner-authenticated detached calls
+   (`withdrawERC20`, `rotateGuard`, `initiateExit`), `guardNonce` increments
+   only on `withdrawERC20`, `rotateGuard`, and `revokeGuardSignatures`, and
+   `requestId` increments only on `initiateExit`. When submitted via a distinct
+   healthy `Type 0x05` sponsor, the owner's outer account nonce is never touched.
+   If `msg.sender == owner`, `ownerAuthSig` MAY be empty (direct submission);
+   otherwise `ownerAuthSig` MUST verify against `owner`'s active `IIP-64` /
+   account policy.
+3. **Dedicated FIPS 205 context `IoTeX-PQ-ERC20Vault-v1`:** Every `PQAssetVault`
+   guard signature (dispatched via `0x64000B`) MUST sign over the dedicated
+   20-byte ASCII context `IoTeX-PQ-ERC20Vault-v1` with explicit binding to
+   `uint64_be(block.chainid) || bytes20(address(this)) || uint64_be(vaultId) ||
+   bytes20(token) || bytes20(owner) || uint64_be(generation) ||
+   uint64_be(guardNonce) || uint8(op) || bytes20(recipient) || uint256_be(amount)
+   || bytes20(sponsor) || uint64_be(anchorHeight) || anchorHash ||
+   uint64_be(deadline)`. Signatures produced for native Class A/B buckets
+   (`IoTeX-PQ-Vault-Call-v1`, `IoTeX-PQ-Bucket-Call-v1`) MUST fail domain
+   separation here.
+4. **Live `CipherRegistry` (`0x670001`) & checked `uint32` adapter:** Before
+   honoring any guard signature (`createVault`, `withdrawERC20`, `rotateGuard`,
+   `revokeGuardSignatures`, `evacuateToCold`), `PQAssetVault` MUST query
+   `0x670001` at execution position, convert `algID` strictly via
+   `0 < algID <= 0xffff` (`0x0012` only in `ParamsV2`), and require
+   `TIER_2_ANCHOR`. Any `TIER_3_QUARANTINED` tier immediately overrides
+   signature validity (and blocks `evacuateToCold`).
+5. **`SafeERC20` balance-delta accounting & reentrancy/fee-on-transfer guards:**
+   * All ERC-20 interactions MUST use `SafeERC20` (`safeTransferFrom` /
+     `safeTransfer`) inside a strict `nonReentrant` (`ReentrancyGuard`) lock
+     following Checks-Effects-Interactions (updating internal `tokenBalance`
+     before external token calls on withdrawals).
+   * `depositERC20` MUST compute `netAmount = IERC20(token).balanceOf(address(this)) - balanceBefore`
+     after `safeTransferFrom` and credit only `netAmount`, safely accounting for
+     fee-on-transfer / deflationary tokens without corrupting other vaults'
+     accounting.
+   * `withdrawERC20` and `finalizeExit` MUST debit the vault's recorded
+     `tokenBalance[vaultId][token]` before `safeTransfer` (or measure outgoing
+     delta so a token transfer cannot underflow pooled balances). Zero-address
+     `token` or `recipient`, self-targeting `address(this)`, and non-contract
+     `token` addresses MUST revert. Rebasing tokens whose balances mutate
+     externally without `depositERC20` are unsupported and MUST NOT be relied
+     upon for exact per-vault solvency invariants.
+   * `PQAssetVault` MUST be deployed deterministically without upgrade proxies
+     (`delegatecall` / `UUPS` / `TransparentUpgradeableProxy` forbidden) so no
+     admin key can alter custody invariants post-deployment.
+
+#### 13.8 `IIP-67` harmonization, `Type 0x05` sponsor decoupling, and `IIP-68` composition
+
+From `QSBHarmonizeHeight` (Phase III: Days 56–80 · Feb 2027), every native Class
+A/B path and `PQAssetVault` enforces four cross-IIP conformance contracts:
+
+1. **Checked `uint32 algID ↔ uint16 schemeId` adapter & algorithm floor:**
+   Native `uint32 algID` remains 4 bytes in §4/§7/§13.2. Before querying
+   `CipherRegistry` (`0x0000000000000000000000000000000000670001`), the adapter
+   MUST check `0 < algID <= 0xffff`, require an exact allocated mapping, and
+   only then narrow to `uint16 schemeId`. Reverse conversion zero-extends to
+   `uint32`. Silent truncation or bitmasking is **forbidden**: e.g., `0x00010012`
+   MUST revert rather than alias `0x0012`. `SLH-DSA-SHA2-192s` (`0x00000012` /
+   `0x0012`, NIST Category 3, 48-byte key, 16,224-byte pure FIPS 205 signature)
+   remains the conservative anchor floor. Category 1 sets, `192f`, `SHAKE`
+   variants, limited-use sets, unknown IDs, high-bit aliases, and promoted
+   schemes outside the active parameter version are rejected unless admitted by
+   a new fork and parameter version.
+2. **Execution-position `CipherRegistry` (`0x670001`) tier matrix:**
+   Every guard check MUST read `0x670001` at its serial execution position in the
+   block (never a signing-time or mempool cache). Registry storage errors are
+   fatal (§9.3). All five `IIP-67` enum states are mapped fail-closed:
+
+| Object state | `TIER_0_SHADOW` (`EXPERIMENTAL`) | `TIER_1_COMBINER` | `TIER_2_ACTIVE` | `TIER_2_ANCHOR` | `TIER_3_QUARANTINED` |
+|---|---|---|---|---|---|
+| `UNGUARDED` / `TOMBSTONE` | `BIND` denied | Standalone `BIND` denied | `BIND` denied in conservative profile | Owner `BIND` + eligible PoP | `BIND` denied |
+| `GUARDED_ACTIVE` (B) | Guard ops denied | Single-guard ops denied | Denied in conservative profile | Six §6 ops allowed with preconditions | All guard ops denied; delayed 90d recovery enabled |
+| `CO_CUSTODY_LOCKED` (A) | Co-sign / revoke denied | Single co-sign denied | Denied in conservative profile | Owner AND guard for movement/rotation; guard-only revoke | Co-sign & revoke denied; delayed 90d owner exit remains |
+| `RECOVERY_PENDING` (A / B) | No guard veto | No single-guard veto | No guard veto | B cancel only under §13.2 (`irrevocable=false`, unchanged `quarantineEpoch`); A never | Cannot cancel, reset, extend, rotate, or stall finalization |
+| `RECOVERY_MATURED` (A / B) | `FINALIZE` only | `FINALIZE` only | `FINALIZE` only | `FINALIZE` only | `FINALIZE` only |
+| `DELETED` / `CLOSED` | Reject | Reject | Reject | Reject | Reject |
+
+   Only `TIER_2_ANCHOR` is eligible for single-guard `BIND`, `ROTATE`,
+   `TRANSFER` with `newGuard`, and ordinary guard authorization in this
+   conservative profile (even for hash-based `TIER_2_ACTIVE` variants) until an
+   explicit future parameter version activates `TIER_2_ACTIVE` or dual-guard
+   `TIER_1_COMBINER` AND-bundles. Under `IIP-67` (`QUARANTINE_TERMINAL`), a
+   quarantined `schemeId` remains terminal and replacement schemes receive a new
+   ID. `IIP-65` nevertheless maintains and snapshots monotonic `quarantineEpoch`
+   per scheme so any historical or future eligibility change can never restore
+   cancellation authority on an affected pending request.
+
+3. **`Type 0x05` (`0x64000B`) healthy sponsor decoupling & four-domain nonce isolation:**
+   Accept IIP-64 `Type 0x05` in Hybrid and PQ-Only modes as an outer transport
+   envelope, authenticating the sponsor's registered key policy at execution
+   position via `IIP-64` verifier adapter `0x000000000000000000000000000000000064000B`
+   (`0x64000B`). Native §7 SLH-DSA guard verification is NOT replaced by
+   `0x64000B`; `0x64000B` belongs to the checked IIP-64 account/sponsor path
+   (and `PQAssetVault` EVM verification). Outer EVM chain IDs (`4689` / `4690` /
+   `4691`) map explicitly to native chain IDs (`1` / `2` / `3`) and MUST NOT be
+   substituted into `qsbDomain`.
+
+| Nonce Domain | Owner / Consumer | Successful Change | Failure Behavior |
+|---|---|---|---|
+| Native owner account nonce | Owner's own outer txs | **Unchanged** for any distinct third-party sponsor | Never read, reserved, or incremented by inner verification |
+| `BucketGuardV2.guardNonce` | Per-object guard | Ordinary guard ops, `VaultRevokeSignatures`, & Class B `GuardUnbindCancel` increment | Owner `INITIATE`, deposits, compounding, `FINALIZE`, & rejected actions leave unchanged |
+| `nextRequestId` / `requestId` | Per-object recovery requests | `INITIATE` increments (`nextRequestId += 1`) | `CANCEL` / `FINALIZE` & rejected actions leave `nextRequestId` unchanged |
+| `Type 0x05` sponsor outer nonce | Authenticated outer sender | Increments once per includable envelope | Deterministic inner failure still charges sponsor; invalid outer consumes nothing |
+
+   *(Note: if `sponsor == owner` in a self-sponsored transaction, that account's
+   outer nonce naturally advances as sponsor; nonce-independence requires a
+   distinct relayer.)*
+
+4. **Forward composition hook with `IIP-68` (`BountyGuard`):**
+   Every Class B mutation and Class B `GuardUnbindFinalize` MUST enforce
+   `IIP-68`'s shared encumbrance predicate when an `IIP-68` `BountyGuard` record
+   exists for `bucketIndex`:
+   * Recovery (`GuardUnbindInitiate` / `GuardUnbindFinalize`) CANNOT bypass an
+     active `BountyGuard` `lockUntilBlock` (`L`) or unresolved commitments.
+   * An `OPEN` bounty may be recovery-closed only at `height >= L` after bounded
+     pruning leaves zero live commitments.
+   * A `WON` bounty CANNOT be recovery-closed; permissionless `RELEASE` to `PAID`
+     at `height >= L` MUST execute first, preserving winner escrow and
+     restricting recovery to residual owner balances (still subject to Class B
+     maturity and withdrawal-wait rules).
+   * Quarantine of an `IIP-68` bounty challenge scheme alone does NOT quarantine
+     the bucket's `IIP-65` authorization guard.
+5. **100-Day End-to-End Rollout Alignment:** Mainnet activation of this
+   harmonized Draft 6 profile (together with `PQAssetVault` and forward `IIP-68`
+   composition) targets **Phase III (Days 56–80 · Feb 2027)**.
+
 ## Rationale
 
 ### Why buckets first
@@ -1213,11 +2148,17 @@ choice is the security category and the on-chain size.
 
 * **Guard record, not a new owner.** The owner, bucket index, voting, and rewards
   keep working unchanged. The guard is an additional lock.
-* **No ECDSA escape hatch, and no emergency mode.** Any ECDSA path to remove a
-  guard is a path an attacker could use. `clearGuard` is guard-authorized, not
-  an ECDSA path; it deliberately returns the bucket to ECDSA control and is
-  covered in Security Considerations. Losing the guard key is mitigated by
-  deriving it from a seed (§12).
+* **No ECDSA escape hatch on healthy default Class B, and no protocol-wide
+  emergency mode.** On Class B with the default `unbindDelay = 0`, any ECDSA
+  path to remove a healthy guard is a path an attacker could use; `clearGuard`
+  is guard-authorized, not an ECDSA path, and losing a healthy guard key is
+  mitigated by deriving it from a seed (§12) or opting into
+  `unbindDelay = UNBIND_DELAY_SECONDS` (`7,776,000` s, §13.4). If a guard scheme
+  is quarantined (`TIER_3_QUARANTINED` in `CipherRegistry` `0x670001`), Draft 6
+  unlocks mandatory 90-day delayed recovery even for previously hard-locked
+  Class B buckets (§13.4). Class A vaults (§13.3, §13.7) intentionally grant
+  `Owner > Guard` with a mandatory T+90-day unilateral exit for institutional
+  co-custody.
 * **Explicit operations instead of wrapping existing actions.** Wrapping the
   existing actions would require signing over a byte encoding that does not
   uniquely identify the operation (`Unstake` and `WithdrawStake` share one
@@ -1335,6 +2276,63 @@ The following must be covered before activation:
   `assets/iip-qsb/vectors/vectors.json`, generated by `qsb_vectors.py` in the
   same directory with the Python standard library only, independently of the
   reference implementation, whose tests assert the same values.
+* **Draft 5 & Draft 6 invariants (§13):**
+  * Non-convertibility: every path attempting to convert Class B → Class A or
+    Class A → Class B fails.
+  * Nonce isolation & `Type 0x05` decoupling: Owner-only deposits, IIP-59
+    auto-compounding, `GuardUnbindInitiate`, and `VaultInitiateExit` submitted
+    via a distinct healthy `Type 0x05` (`0x64000B`) sponsor MUST NOT read,
+    reserve, or increment the owner's native account nonce or `guardNonce`.
+  * Checked `algID` adapter & live `0x670001` tier checks: `0x00010012` MUST
+    revert rather than truncate to `0x0012`; `TIER_0_SHADOW`, `TIER_1_COMBINER`,
+    `TIER_2_ACTIVE`, and `TIER_3_QUARANTINED` MUST fail guard authorization at
+    execution position; quarantine overrides mathematical signature validity
+    immediately, including intra-block ordering.
+  * Consensus-timestamp recovery & `quarantineEpoch` non-cancellation: `expiresAt`
+    equals `startedAt + 7,776,000` consensus seconds (`ctx.BlockCtx.BlockTimeStamp`);
+    `GuardUnbindCancel` fails if `irrevocable == true`, if `quarantineEpoch`
+    changed since initiation (even if a later profile restores eligibility), or
+    if `blockTimestamp >= expiresAt`; `GuardUnbindFinalize` / `VaultFinalizeExit`
+    fail at `expiresAt - 1` and succeed permissionlessly at `expiresAt`;
+    repeated `GuardUnbindCancel` of a consumed request fails without writes.
+  * Pending-recovery mutation freeze: while `PendingUnbind` is active, all six
+    Class B `GuardedBucketOp` mutations, all Class A ordinary operations
+    (`VaultAddDeposit`, `VaultWithdraw`, `VaultRotateOwner`, `VaultRotateGuard`,
+    `VaultRevokeSignatures`), owner cancellation, and request renewal revert;
+    Class B `DepositToStake` and IIP-59 `AddDepositForCompound` remain permitted
+    and preserve `PendingUnbind` and stake settings.
+  * Class A `W-01` custody & `EvacuateToCold`: `VaultCreate` / `PQAssetVault.createVault`
+    rejects (`ErrUnsafeClassACustody`) when `owner` is not `PQ_ONLY` and
+    `coldRecoveryRecipient` is zero; `VaultFinalizeExit` / `finalizeExit` pays
+    100% exclusively to `coldRecoveryRecipient` when set (never the classical
+    `owner`); `EvacuateToCold` / `evacuateToCold` sweeps 100% exclusively to
+    `coldRecoveryRecipient` before expiry and rejects on `irrevocable == true`,
+    changed `quarantineEpoch`, `TIER_3_QUARANTINED`, or `blockTimestamp >= expiresAt`.
+  * Class B `W-02` cancel-loop defense & `W-04` reward pinning:
+    `CancelAndRotateOwner` / `CancelAndTransfer` atomically clears `pending`,
+    rotates/transfers `owner`, and persists `POST_CANCEL_COOLDOWN = 86,400` s
+    in one snapshot (failing atomically under `IIP-68` `OPEN`/`WON` transfer);
+    non-quarantine `GuardUnbindInitiate` rejects before `cancelCooldown` across
+    rotations/transfers/tombstones, while `TIER_3_QUARANTINED` bypasses
+    `POST_CANCEL_COOLDOWN` and opt-out unconditionally with `irrevocable = true`;
+    guarded `SET_REWARD_PIN` / `rewardPinRecipient` / `pinAutoStake` rejects
+    ECDSA account-level reward redirections; `BindBucketGuard` succeeds via
+    `Type 0x05` after `IIP-64` `registerWithProof` without exposing a classical
+    `secp256k1` public key.
+  * Cross-class & ERC-20 domain separation: a `VAULT_CALL` / `VAULT_ACCEPT` /
+    `ERC20_VAULT_CALL` signature MUST fail on Class B, and a Class B `CALL` /
+    `ACCEPT` / `GUARD_CANCEL` / `GUARD_CANCEL_ESCAPE` signature MUST fail on
+    Class A and `PQAssetVault`.
+  * `PQAssetVault` (`0x...650001`, §13.7): `depositERC20` balance-delta
+    accounting handles fee-on-transfer tokens without corrupting other vaults;
+    reentrant ERC-20 callbacks are blocked by `nonReentrant`; `0x64000B`
+    dispatch and `0x670001` live tier checks match Class A semantics; `BunkerNet`
+    (`chainID = 3` / EVM `4691`) `qsbDomain` vectors reject EVM ID substitution.
+  * `IIP-68` composition (§13.8): Class B `GuardUnbindFinalize` cannot bypass
+    an `OPEN` bounty before `lockUntilBlock` or with live commitments, and
+    cannot close a `WON` bounty before permissionless `RELEASE` to `PAID`;
+    `CancelAndRotateOwner` preserves `IIP-68` bounty state and `lockUntilBlock`,
+    while `CancelAndTransfer` rejects on `OPEN`/`WON`.
 
 ## Implementation
 
@@ -1407,22 +2405,21 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
   secured one, SHOULD generate the destination from a seed other than the
   compromised one, and, after a publicly credible ECDSA break, SHOULD warn
   against or disable ordinary EOA destinations by default.
-* **Transport after a break.** The guard protects the authorization, but a
-  `GuardedBucketOp` still travels in an ECDSA-signed sponsor envelope. After a
-  break, an attacker can forge transactions from a sponsor whose public key is
-  known, for example to drain its gas balance or consume its account nonces. It
-  cannot alter or forge the guarded op itself. Holders can use a fresh sponsor
-  account, or any third-party relayer with a bearer op. If a later IIP restricts
-  ECDSA envelopes (for example an IIP-64 emergency mode), it MUST keep a path for
-  submitting `GuardedBucketOp`, such as post-quantum sponsor accounts or a
-  protocol relay; this IIP reserves that interaction for IIP-64.
-* **Voter rewards.** IIP-59 reward routing is account-level and stays
-  ECDSA-controlled (§10). Rewards already compounded into a guarded bucket are
-  protected principal. After a break, an attacker holding the owner's ECDSA key
-  can redirect *future* rewards by changing the AutoDeposit target or the reward
-  destination, but cannot touch principal or votes. Owners SHOULD enable
-  `autoStake` on a guarded bucket and set it as their AutoDeposit target before
-  a break. Pinning reward routing to a guard is left to a future IIP.
+* **Transport after a break.** Type `0x05` (§13.8) is the required post-break
+  sponsor path. Legacy ECDSA sponsor accounts are vulnerable to forged fee
+  spends and account-nonce consumption. Healthy IIP-64 `Type 0x05` sponsor
+  authentication protects transport and decouples recovery relay from owner
+  account-nonce griefing, but does not repair a compromised inner owner or
+  guard credential.
+* **Voter rewards (`W-04`).** By default, IIP-59 reward routing is account-level
+  and ECDSA-controlled (§10). Rewards already compounded into a guarded bucket
+  are protected principal. Under Draft 6 (`W-04(c)`), owners MAY pin Class B
+  bucket rewards via `BindBucketGuard` / `SET_REWARD_PIN` / `CancelAndRotateOwner`
+  either to enforced `autoStake` compounding or to a guard-pinned hash-hidden /
+  `PQ_ONLY` `rewardPinRecipient`, preventing a compromised ECDSA owner key from
+  redirecting future bucket rewards. For unpinned buckets, owners SHOULD enable
+  `autoStake` and set the guarded bucket as their AutoDeposit target before a
+  break.
 * **Guard key compromise.** The guard protects against a break of ECDSA, not
   against theft of the guard key itself. A dedicated vault mnemonic (§12.2)
   separates the two keys. A stolen guard key allows an immediate TRANSFER; a
@@ -1439,8 +2436,12 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
   not a recovery path for a lost guard key. A clear to a contract or protocol
   address is rejected (§6), because such a bucket could not be managed
   afterwards.
-* **Lost guard key.** The bucket is permanently locked. This is mitigated by the
-  seed-derived key (§12).
+* **Lost guard key.** A healthy hard-lock Class B bucket (`unbindDelay = 0` and
+  `TIER_2_ANCHOR`) remains locked without its guard key. The opt-in
+  (`unbindDelay = 7,776,000` s) and `TIER_3_QUARANTINED` recovery exceptions
+  are defined in §13.4. Recovery provides a 90-day delay, not indefinite
+  protection from owner-key compromise. Seed-derived keys (§12) mitigate
+  accidental loss.
 * **Bearer authorizations and sponsor griefing.** An op with an empty `sponsor`
   can be submitted by anyone until its deadline; the anchor and
   `MAX_DEADLINE_WINDOW` bound the exposure from signing time (§6). A copied op
@@ -1460,9 +2461,122 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
 * **Implementation risk.** This IIP adds consensus-critical SLH-DSA verification.
   The library version MUST be pinned, the implementation MUST be tested against
   ACVP vectors, decoding MUST be fuzzed, and the implementation SHOULD receive an
-  external audit before activation.
+  external audit before activation. Two independent implementations with
+  differential fuzzing are RECOMMENDED for consensus verification.
+* **Class A and optional/quarantined Class B recovery security scope.**
+  Because Class A (`VaultCreate`) requires either an `IIP-64` `PQ_ONLY` owner OR
+  an immutable `coldRecoveryRecipient` (receiving 100% of funds on both
+  `VaultFinalizeExit` and pre-expiry `EvacuateToCold`), a compromised classical
+  `secp256k1` owner cannot drain a Class A vault via the 90-day
+  (`7,776,000`-second) exit, nor can `Guard` redirect funds to an arbitrary
+  address. On Class B, healthy `Guard` cancels forged recovery requests
+  (`Guard > Owner`) and may atomically escape via `CancelAndRotateOwner` /
+  `CancelAndTransfer`, while `POST_CANCEL_COOLDOWN` (`86,400` s) blocks
+  alternating `INITIATE`/`CANCEL` griefing loops. Quarantined or opt-in Class B
+  recovery enforces `7,776,000` consensus seconds; users requiring unconditional
+  post-quantum protection against an owner-key break under healthy cryptography
+  MUST use Class B with `unbindDelay = 0`.
+* **ERC-20 co-custody vault asset scope (`PQAssetVault`, §13.7).** Balance-delta
+  accounting isolates fee-on-transfer tokens per vault, and `nonReentrant` blocks
+  token callback reentrancy; however, external rebasing tokens that alter pool
+  balances outside `depositERC20` / `withdrawERC20` are unsupported.
+* **Block-level SLH-DSA congestion and `GuardUnbindCancel` liveness.** Because
+  each SLH-DSA-SHA2-192s signature is 16,224 bytes, sustained congestion or
+  deliberate block filling with valid PQ operations can delay
+  `GuardUnbindCancel` transactions on Class B. Nodes SHOULD enforce strict
+  pre-verification mempool admission (§9.6), per-sender/per-bucket rate limits,
+  and prioritization for valid `GuardUnbindCancel` operations referencing an
+  active `PendingUnbind`.
+* **Explorer and UI disclosure for Class A.** Block explorers and wallets MUST
+  NOT label a Class A vault as permanently locked; they SHOULD clearly display
+  its Class A co-custody status, whether a `PendingUnbind` is active, and its
+  exact `expiresAt` consensus timestamp.
+* **Class B Guard delegation warning.** Because Class B grants `Guard > Owner`
+  sovereignty, delegating a Class B guard key to an untrusted third party grants
+  that party unilateral control over the bucket. Third-party co-custody MUST use
+  Class A vaults.
 
 ## Revision History
+
+**Draft 6 (2026-12-04)** harmonizes IIP-65 with IIP-64 (`Type 0x05` /
+`0x64000B`), IIP-67 (`CipherRegistry` `0x670001`), and forward IIP-68
+(`BountyGuard`) composition, adds the companion `PQAssetVault` ERC-20 co-custody
+profile, and aligns Mainnet activation with **Phase III (Days 56–80 · Feb
+2027)** while preserving 100% of Draft 5's Class B + Class A architecture:
+
+* §1, §2, §5, §6, §9.2, §10, §13.8: integrates execution-position
+  `CipherRegistry` (`0x670001`) tier enforcement across all five IIP-67 enum
+  states (`TIER_3_QUARANTINED` overrides signature validity immediately), checked
+  `uint32 algID ↔ uint16 schemeId` adapter (rejecting non-zero upper 16 bits
+  such as `0x00010012` with `SLH-DSA-SHA2-192s` / `0x0012` as conservative
+  Category 3 floor), `Type 0x05` (`0x64000B`) healthy sponsor envelope
+  decoupling across four isolated nonce domains, and `IIP-68` `BountyGuard`
+  non-bypass forward composition.
+* §7: adds the `BunkerNet` (`Native ChainID = 3` / `EVM ChainID = 4691`)
+  network profile row to `IoTeX-PQ-Bucket-Domain-v1`.
+* §13.1–§13.6: replaces Draft 5's `3,110,400`-block recovery approximation with
+  consensus-timestamp `UNBIND_DELAY_SECONDS = 7,776,000` (`ctx.BlockCtx.BlockTimeStamp`),
+  adds `quarantineEpoch` and `irrevocable` snapshots at recovery initiation so
+  a quarantined guard can never cancel an admitted recovery request even across
+  subsequent profile changes, unlocks mandatory 90-day recovery on quarantined
+  Class B hard-lock buckets, tightens `PendingUnbind` / `Unbinding` mutation
+  freezes (removing Class A partial withdrawals and owner cancellation during
+  `Unbinding` and Class B mutations during `PendingUnbind`), binds `GUARD_CANCEL`
+  to `guardNonce`, and adds detached recovery contexts
+  (`IoTeX-PQ-Bucket-Recovery-v1`, `IoTeX-PQ-Vault-Recovery-v1`).
+* §13.7: specifies `IPQAssetVault` / `PQAssetVault` at
+  `0x0000000000000000000000000000000000650001` for natively issued `ERC-20`
+  tokens on IoTeX, reusing exact Class A semantics (`Active → Unbinding → Closed`,
+  split nonces, T+0 co-signed `withdrawERC20`, T+90-day `7,776,000` s
+  unilateral exit, `IoTeX-PQ-ERC20Vault-v1`, `0x64000B` + `0x670001`,
+  `SafeERC20` balance-delta accounting, and `nonReentrant`).
+* Wartime `secp256k1` hardening (`W-01`, `W-02`, `W-04`, `Entry #023`):
+  * `W-01` (Class A & `PQAssetVault` anti-drain): requires either an `IIP-64`
+    `PQ_ONLY` owner OR an immutable `coldRecoveryRecipient` at creation, locks
+    `VaultFinalizeExit` / `finalizeExit` exclusively to `coldRecoveryRecipient`
+    when set, and adds guard-signed `EvacuateToCold` / `evacuateToCold` (closed
+    under `TIER_3_QUARANTINED` / `irrevocable` / changed `quarantineEpoch`).
+  * `W-02` (Class B cancel-loop defense): adds atomic `CancelAndRotateOwner`
+    (`CancelAndTransfer`) under `IoTeX-PQ-Bucket-CancelEscape-v1` and
+    `POST_CANCEL_COOLDOWN = 86,400` consensus seconds (24h) persisted across
+    rotations/transfers/tombstones (bypassed unconditionally by
+    `TIER_3_QUARANTINED`).
+  * `W-04` / `Entry #023`: adds optional Class B `SET_REWARD_PIN`
+    (`rewardPinRecipient` / `pinAutoStake`) and supports `BindBucketGuard` /
+    `VaultCreate` via `IIP-64` `Type 0x05` after `registerWithProof` without
+    exposing a classical `secp256k1` public key.
+* Test Cases, Security Considerations, Rationale: updated for Draft 6 invariants.
+
+**Draft 5 (2026-11-20)** introduces Class A non-staking co-custody vaults and
+hardens the state machine, nonce isolation, and recovery semantics. **All
+transcript, size, and gas vectors will be updated in `ParamsV2` before leaving
+Draft.**
+
+* Simple Summary, Abstract, Motivation, §13: defines two strictly
+  non-convertible native bucket classes sharing the same SLH-DSA-SHA2-192s
+  (`0x12`) verification engine — **Class B** (PoS staking bunker,
+  `Guard > Owner`, no emergency exit) and **Class A** (zero-yield, zero-voting
+  co-custody vault under `_vaultBucket = 10`, `Owner > Guard`, T+0 co-signed
+  `VaultWithdraw` to explicit `recipient` and `amount`, mandatory T+90-day
+  unilateral `VaultInitiateExit`).
+* §13.2: supersedes §4's `BucketGuard` with `BucketGuardV2`, isolating
+  `guardNonce` from owner-only/compounding actions and adding monotonic
+  `nextRequestId` to prevent nonce-starvation attacks and support idempotent
+  `GuardUnbindCancel`.
+* §13.3: specifies the complete Class A state machine (`Active -> Unbinding ->
+  Closed`), `MIN_VAULT_BALANCE`, forbids `VaultAddDeposit` / `VaultRotateOwner`
+  / `VaultRotateGuard` during `Unbinding`, permanently closes vaults upon
+  `VaultFinalizeExit` (retaining tombstones), and adds `VaultRevokeSignatures`
+  and `VaultRotateOwner`.
+* §13.4: adds optional T+90-day recovery for Class B (`GuardUnbindInitiate`,
+  `GuardUnbindCancel` with `CANCEL_COOLDOWN_BLOCKS`, `GuardUnbindFinalize`)
+  with deterministic `blockHeight < expiresAt` vs `blockHeight >= expiresAt`
+  semantics, deterministic IIP-59 auto-compounding skip during `PendingUnbind`,
+  and alignment with IIP-64 (ML-DSA EOAs).
+* §13.5, §13.6, Security Considerations, Test Cases: adds dedicated FIPS 205
+  contexts (`IoTeX-PQ-Vault-Call-v1`, `IoTeX-PQ-Vault-Accept-v1`,
+  `IoTeX-PQ-Bucket-Cancel-v1`), exact transcript encodings, four-state
+  adversarial model, and Draft 5 test invariants.
 
 **Draft 4 (2026-11-03, revised 2026-11-09)** settles the Draft 3 review topics
 raised in the IIP discussion. **All transcript and size/gas vectors change.**
