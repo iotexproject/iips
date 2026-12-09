@@ -152,7 +152,7 @@ interpreted as described in RFC 2119.
 | `MAX_ACTIVE_COMMITS_PER_VAULT` | `16` | Maximum concurrent unrevealed commits per vault |
 | `MIN_COMMIT_BLOCKS` | `24` blocks (~60s) | Minimum commit–reveal delay and scheme-registration-to-anchor delay |
 | `MAX_REVEAL_BLOCKS` | `1,440` blocks (~1 hour) | Maximum reveal window after `commitBreak` before bond forfeiture |
-| `CIRCUIT_BREAKER_QUORUM` | `17` of `24` (`floor(2*24/3) + 1`, strictly `> 2/3`) | Active Roll-DPoS delegate quorum for emergency `QUARANTINED` transition |
+| `CIRCUIT_BREAKER_QUORUM` | `17` of `24` (`floor(2*24/3) + 1`, strictly `> 2/3`) | Active epoch block-producer quorum (24 active producers rotated each epoch from the 36 consensus delegates) for emergency `QUARANTINED` transition |
 | `GRADUATION_MIN_BLOCKS` | `6,220,800` (~180 days) | Minimum unbroken `BunkerNet` survival before Mainnet `COMBINER_ONLY` eligibility |
 
 EVM contracts and Type `0x05` / SelfTest / Commit / Quarantine transcripts MUST
@@ -178,7 +178,7 @@ NOT depend on host wall-clock time (`time.Now()`).
    `uint32_be(nativeChainId)` (`3`) per their respective specifications. These
    distinct domains prevent cross-network replay; the two IDs are not interchangeable.
 2. **Active PQAI Feature Set from Genesis (`Height >= 1`):**
-   * `IIP-66` Roll-DPoS consensus lifecycle (supporting live 24-delegate drills
+   * `IIP-66` Roll-DPoS consensus lifecycle (supporting live 36-delegate / 24-active-producer epoch drills
      across Stage A guard binding, Stage B `ECDSA + XMSS` dual endorsements, and
      Stage C pure-hash cutover + hourly `SLH-DSA` checkpoints).
    * `IIP-65` Bunker Mode staking buckets and Co-Custody Vaults.
@@ -792,7 +792,7 @@ a vote; an ordinary local VaultBroken event is not scheme-wide evidence:
    The executing `CipherRegistry` MUST require its own chain/address, immutable
    `codeHash`, current epoch/snapshot, next valid per-scheme `quarantineNonce`, and
    `block.number <= deadlineBlock`; reject duplicates/nonmembers and stale fields;
-   require at least 17 distinct identities from exactly 24 active delegates; and
+   require at least 17 distinct identities from the 24 active epoch block-producing delegates (rotated each epoch from the 36 consensus delegates, or `17..24` active seats under `IIP-66` degraded-committee rules); and
    increment `quarantineNonce` atomically on success. New actions MUST NOT accept
    the v1 digest.
 
@@ -808,7 +808,7 @@ a vote; an ordinary local VaultBroken event is not scheme-wide evidence:
             || uint16_be(quarantineAuthAlgId)
             || bytes32(quarantineAuthKeyHash)))
    ```
-   `activeCount MUST equal 24`; all `operatorAddr` values MUST be distinct.
+   `activeCount` represents the epoch's active block-producing seats rotated from the 36 consensus delegates (`17 <= activeCount <= 24`, `24` in steady state); all `operatorAddr` values MUST be distinct.
    `quarantineAuthKeyHash = keccak256(canonicalPublicKeyBytes)`, where classical public
    keys use 65-byte uncompressed SEC1 encoding and `SLH-DSA-SHA2-192s` uses its canonical
    48-byte encoding. The installed stage selects exactly one quarantine-authority role
