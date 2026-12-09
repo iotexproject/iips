@@ -104,25 +104,30 @@ section below and are not consensus rules.
 | B: `QConDualHeight` | Require strict `ECDSA ∧ XMSS` (**AND** logic, never `OR` or single-leg fallback) for headers, proposals, and votes. Enable deterministic `SubmitEpochCheckpoint` (`ActionCore = 63`), incremental `SMT-256` state commitments, `EmergencyElectionFreeze` (`ActionCore = 64`), and `/iotex-pqtls/1.0.0` transport. Prioritize QCon-ready candidates in `Proposers` / `Delegates` (with active guard, non-empty PoP-verified `consensusSubRootPK`, and usable cert/anchor) in addition to existing `IIP-61` eligibility. **Prerequisites:** All Stage A prerequisites, plus `IIP-67` §6.1 epoch-start snapshot contract (installing `IoTeX-IIP66-EpochValidatorSet-v1` with `0x0012` at and after `QConDualHeight` and consulting `CipherRegistry` `0x670001` historical parent-state tiers wherever `IIP-67` is deployed; if `IIP-67` is not yet deployed at `QConDualHeight`, `ParamsV1` enforces active anchors `{0x0012, 0x0030}` directly until `CipherRegistry` activates). |
 | C: `QConPureHeight` | Require PQ headers, votes, and proposals exclusively; reject classical header/vote/proposal fields. Retire `Candidate.BLSPubKey` registration and `EnforceBLSPoP` requirements; retain all existing proto/state fields and historical validation. Require new `CandidateRegister` to atomically bind a guard (§3.2). **Prerequisites:** All Stage B prerequisites, plus live `IIP-67` `CipherRegistry` (`0x670001`) for forkless anchor quarantine/rotation (`0x0022`/`0x0032`), and `IIP-64 §6.2` emergency coordination compatibility (`EmergencyElectionFreeze` bridges post-break epochs until `IIP-64 §6.2` account holds activate). |
 
-**Activation readiness and deterministic postponement.** At each Dual/Pure
-activation boundary `H_sched`, the parent-state elected committee MUST contain at
-least 24 distinct active candidates with valid sub-root PoP, usable active
-`SubtreeCert`s covering that epoch, and unquarantined anchor algorithms. Quorum
-remains fixed at 17; filtering MUST NOT shrink its denominator below 17.
+**Activation readiness and deterministic postponement.** On IoTeX mainnet,
+Roll-DPoS elects **36 consensus delegates** (`NumCandidateDelegates = 36`), from
+which **24 active block producers** (`NumDelegates = 24`) are rotated each epoch
+with a fixed BFT quorum of **17 of 24**. At each Dual/Pure activation boundary
+`H_sched`, the parent-state elected consensus pool MUST contain at least 24
+distinct QCon-ready candidates (with valid sub-root PoP, usable active
+`SubtreeCert`s covering that epoch, and unquarantined anchor algorithms) so that
+the 24 active epoch block-producing seats are fully populated. Quorum remains
+fixed at 17; filtering MUST NOT shrink its denominator below 17.
 If fewer than 24 ready candidates exist at `H_sched` (including if a candidate
 revokes, enters `IIP-61` exit, or is quarantined right before the boundary),
 **activation MUST deterministically postpone to the next epoch boundary
 `H_sched + k * EpochLength` at which at least 24 ready candidates exist** in the
 parent poll snapshot; the chain continues cleanly in the prior stage until then
 and MUST NEVER silently fall back to unguarded delegates. Governance SHOULD
-NOT assign `QConDualHeight` or `QConPureHeight` until at least **28 ready
-candidates** (`24` active seats plus a `>= 4` buffer) are bound and verified
+NOT assign `QConDualHeight` or `QConPureHeight` until **all 36 consensus
+delegates** (or at least **28–36 ready candidates**, providing comfortable
+rotation headroom above the 24 active epoch seats) are bound and verified
 on-chain. `IIP-61` scheduled exits MUST be applied before checking the next
 committee; `lastExitEpoch` and `REQUEST`/`CONFIRM` timing MUST retain their
 existing meanings. A guard MUST NOT accelerate an exit or keep an exited
 delegate eligible.
 
-**Post-activation degraded committee (`17..24` active seats).** Once Stage B or
+**Post-activation degraded committee (`17..24` active epoch seats).** Once Stage B or
 Stage C is active, subsequent epochs tolerate a partially ready or degraded
 committee whenever at least **17** and at most **24** active committee seats
 (`17 <= activeCount <= 24`) hold valid PQ consensus authority (valid guard,
