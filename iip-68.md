@@ -450,7 +450,7 @@ reveals after quarantine; tier checks govern new exposure, not old entitlements.
 Code availability persists until all references and historical replay needs end.
 
 Install the authenticated active-epoch committee snapshot before transactions.
-Emergency quarantine requires 17 through 24 distinct active IIP-66 consensus
+Emergency quarantine requires 17 through 24 distinct active IIP-66 epoch block-producing (rotated from 36 consensus)
 sub-root signatures, not cold candidate management keys or an unauthenticated
 list of names. Verify the pure external SLH-DSA signature with context
 `IoTeX-IIP68-Quarantine-v1` over the following SHA-256 digest:
