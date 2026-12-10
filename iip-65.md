@@ -7,7 +7,7 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-10-19
-Revised: 2026-12-04 (Draft 6)
+Revised: 2026-12-09 (Draft 6)
 Requires: 59, 61, 64, 67
 ```
 
@@ -77,13 +77,24 @@ no EVM precompile for native guard verification, no new address format, no
 protocol-wide emergency freeze, no account-level key change, and no support from
 exchanges, hardware wallets, or other chains.
 
-**Draft 5 & Draft 6 extensions: two non-convertible bucket classes, IIP-67
-harmonization, and ERC-20 co-custody vaults.** Building on the same
-SLH-DSA-SHA2-192s (`algID = 0x12`) verification engine, §13 distinguishes
-two fixed-rule bucket classes that MUST NOT convert into one another, harmonized
-in Draft 6 with IIP-64 (`Type 0x05` / `0x64000B`), IIP-67 (`CipherRegistry`
-`0x670001`), and forward IIP-68 (`BountyGuard`) composition for **Phase III
-(Days 56–80 · Feb 2027)** Mainnet activation:
+**Draft 5 & Draft 6 extensions: modular two-stage activation, two non-convertible
+bucket classes, IIP-66 third-party endorser interoperability, IIP-67
+harmonization, and ERC-20 co-custody vaults.** Stage 1 Core `BucketGuard`
+(`QSBHeight` / `EnableBucketGuard`, `ActionCore` `59–60`, `StakingNamespace` `9`,
+`ReceiptStatus` `216–221`, already shipped in `iotex-proto` `v0.6.14` and
+required by IIP-66 & IIP-68) activates independently without waiting for Class A
+Vaults, EVM precompiles, or `CipherRegistry`. At `QConGuardHeight` (IIP-66 Stage
+A), `GuardedBucketOp` adds guarded endorsement operations (`op = 7–9`:
+`INTENT_TO_REVOKE`, `REVOKE`, `ENDORSE`) and pairs with IIP-66 `ENDORSER_CONSENT`
+so third-party endorsers can protect endorsed self-stake and exit independently
+under their own PQ `BucketGuard` key. Building on the same SLH-DSA-SHA2-192s
+(`algID = 0x12`) verification engine under independent Stage 2 hardfork feature
+flags (`QSBVaultHeight` / `QSBHarmonizeHeight`, `ActionCore` `66–75`,
+`StakingNamespace` `10–13`, `ReceiptStatus` `225–238`, zero collision with
+IIP-66's `61–65`, `14–23`, and `222–224`), §13 distinguishes two fixed-rule
+bucket classes that MUST NOT convert into one another, harmonized with IIP-64
+(`Type 0x05` / `0x64000B`), IIP-67 (`CipherRegistry` `0x670001`), and forward
+IIP-68 (`BountyGuard`) composition:
 
 * **Class B — Staking Bunker Bucket (Self-Custody, §§1–12).**
   Native PoS staking buckets earning rewards and voting, with **no emergency
@@ -123,7 +134,7 @@ flowchart LR
     ecdsa["ECDSA owner key<br/>secp256k1, breakable"]
     guard["Guard key<br/>SLH-DSA-SHA2-192s, hash-only"]
     sponsor["Sponsor<br/>any account, pays gas"]
-    op["GuardedBucketOp<br/>UNSTAKE · WITHDRAW · TRANSFER<br/>CHANGE_CANDIDATE · RESTAKE · ROTATE"]
+    op["GuardedBucketOp<br/>UNSTAKE · WITHDRAW · TRANSFER<br/>CHANGE_CANDIDATE · RESTAKE · ROTATE<br/>+ QConGuardHeight: INTENT_TO_REVOKE · REVOKE · ENDORSE"]
     subgraph B["Guarded native bucket"]
         bucket["owner · candidate · amount · duration"]
         rec["guard record<br/>algID · publicKey · generation · nonce · boundHeight"]
@@ -181,8 +192,10 @@ signature from the guard key. Anyone can submit that signed operation.*
    slow-to-sign, small-signature, hash-only scheme at a high security category.
    The on-chain costs that matter are verification time and action size, and
    both must stay far below the per-block budgets (§8).
-4. **Votes are consensus.** Delegates are elected by bucket votes. Someone who
-   can forge an owner's ECDSA signature can redirect votes with
+4. **Votes are consensus.** IoTeX's 36 consensus delegates (rotating 24 active
+   block producers per epoch, with a fixed BFT quorum of 17 across `17..24`
+   active PQ-ready epoch seats under IIP-66) are elected by bucket votes.
+   Someone who can forge an owner's ECDSA signature can redirect votes with
    `ChangeCandidate`. Guarding that operation removes a path to capturing
    consensus.
 5. **The Class B vault also covers loss of the everyday key.** On a Class B
@@ -206,18 +219,28 @@ signature from the guard key. Anyone can submit that signed operation.*
 
 The key words MUST, MUST NOT, SHOULD, and MAY are to be interpreted as in RFC 2119.
 
-### 1. Activation and dependencies
+### 1. Activation, staging, and dependencies
 
-All base bunker rules take effect at the height of a future hard fork
-(`QSBHeight`, set by governance). Before that height, both new actions are
-invalid. Activation MUST NOT precede Zanzibar Gamma, because this IIP relies on
-the `RevertStakingStateOnFailedReceipt` behavior (§9).
+This IIP separates **Stage 1 Core BucketGuard** from **Stage 2 Class A
+Co-Custody Vaults & Class B Recovery / IIP-67 Harmonization** using
+**independent hardfork feature flags** and disjoint wire, status, and storage
+allocations (§9.5), so Stage 1 activates cleanly on its own without waiting for
+Class A Vault deployment, and Stage 2 can either activate at a separate fork
+height or be split cleanly into a companion IIP document without changing any
+protobuf tag, receipt status, or storage namespace number:
 
-The Draft 6 harmonization profile (§13) targets Mainnet activation in **Phase III
-(Days 56–80 · Feb 2027)** alongside IIP-68 at `QSBHarmonizeHeight` (set equal
-to `QSBHeight` if activated together, and no earlier than the required IIP-64
-`Type 0x05` / `0x64000B` and IIP-67 `CipherRegistry` `0x670001` facilities).
-Earlier blocks retain historical rules.
+| Stage / Gate | Feature Flag & Fork Height | Wire / Storage / Status Scope | Exact Prerequisites |
+|---|---|---|---|
+| **Stage 1: Core `BucketGuard`** (§§2–12) | `FeatureCtx.EnableBucketGuard` (`QSBHeight`, governance-assigned) | `ActionCore` `59–60` (`bindBucketGuard`, `guardedBucketOp` ops `1–6`); `StakingNamespace` `9` (`_bucketGuard`); `ReceiptStatus` `216–221`; `BucketGuard` event & query APIs (shipped in `iotex-proto` `v0.6.14`) | Zanzibar Gamma (`RevertStakingStateOnFailedReceipt`, §9) and `IIP-64` algorithm ID `0x12`. Requires **no** EVM precompile (`0x64000B`), **no** `CipherRegistry` (`0x670001`), and **no** Stage 2 Vault deployment. Required upstream by `IIP-66` and `IIP-68`. |
+| **IIP-66 Stage A Interoperability** (§3, §6, §9.2) | `FeatureCtx.EnableBucketGuard && FeatureCtx.EnableQConStageA` (`QConGuardHeight >= QSBHeight`) | `GuardedBucketOp` ops `7–9` (`INTENT_TO_REVOKE`, `REVOKE`, `ENDORSE`) on `_bucketGuard = 9`; third-party endorser `ENDORSER_CONSENT` (`IoTeX-PQ-Endorser-Consent-v1`) interoperability with `IIP-66` `_endorserConsent = 23` | Stage 1 (`EnableBucketGuard`) and `IIP-66` Stage A (`QConGuardHeight`). Preserves all Stage 1 schemas, tags, and test vectors unchanged. |
+| **Stage 2: Class A Vaults, Class B Recovery & IIP-67 Harmonization** (§13) | `FeatureCtx.EnableQSBVault` / `FeatureCtx.EnableQSBHarmonize` (`QSBVaultHeight` / `QSBHarmonizeHeight`, each `>= QSBHeight`) | `ActionCore` `66–75` (`10` slots, non-overlapping with `IIP-66` `61–65`); `StakingNamespace` `10–13` (`_vaultBucket`, `_vaultGuard`, `_vaultMeta`, `_stakingGuardV2`, non-overlapping with `_bucketGuard = 9` and `IIP-66` `14–23`); `ReceiptStatus` `225–238` (non-overlapping with `IIP-66` `222–224`); `GuardedBucketOp` `op = 10` (`SET_REWARD_PIN`); companion `PQAssetVault` (`0x...650001`) | Stage 1 (`EnableBucketGuard`), `IIP-64` (`Type 0x05` / `0x64000B`), and `IIP-67` (`CipherRegistry` `0x670001`). `QSBVaultHeight` and `QSBHarmonizeHeight` MAY be assigned the same fork height or separate fork heights; before their respective activation heights, Stage 2 actions are invalid and earlier blocks retain historical rules. |
+
+Before `QSBHeight`, `BindBucketGuard` (`59`) and `GuardedBucketOp` (`60`) are
+invalid actions. Before `QConGuardHeight`, `GuardedBucketOp` ops `7–9` are
+invalid actions. Before `QSBVaultHeight` / `QSBHarmonizeHeight`, Stage 2
+actions (`66–75`) and `GuardedBucketOp` `op = 10` are invalid actions. Calendar
+rollout targets appear only in the non-normative *Informative Rollout Notes*
+section below and are not consensus rules.
 
 ### 2. Algorithms
 
@@ -234,7 +257,7 @@ node:
 | `0x12` | SLH-DSA-SHA2-192s | 3 | 48 bytes | 16,224 bytes | Pure, external (`slh_sign` / `slh_verify`) | FIPS 205 final, 2024-08-13 |
 
 This table pins algorithm parameters, not lifecycle authorization. From
-`QSBHarmonizeHeight` (Phase III), §13.8 requires execution-position
+`QSBHarmonizeHeight`, §13.8 requires execution-position
 `CipherRegistry` (`0x670001`) tier checks and the checked `uint32 algID ↔
 uint16 schemeId` adapter. Consensus under `ParamsV1` does not depend on later
 edits of the IIP-64 or IIP-67 registries; expanding the accepted algorithm set
@@ -284,17 +307,69 @@ Implementations MUST NOT substitute `isSelfStakeBucket` or the endorsement
 have expired.
 
 An endorsement record is deleted only by an explicit `CandidateEndorsement`
-revoke; it does not disappear when it expires. A bucket that was ever endorsed
-and not revoked is therefore out of scope under (c). Wallets SHOULD detect this
-and guide the owner to revoke the endorsement before binding.
+revoke (or, from `QConGuardHeight`, a guarded `REVOKE`, §6); it does not
+disappear when it expires. Under Stage 1 (strictly before `QConGuardHeight`), a
+bucket that was ever endorsed and not revoked is out of scope under (c), and
+wallets SHOULD detect this and guide the owner to revoke the endorsement before
+binding.
+
+**IIP-66 Stage A (`QConGuardHeight`) third-party endorser PQ consent and
+independent PQ exit.** Once `QConGuardHeight` (`FeatureCtx.EnableQConStageA`)
+activates alongside `EnableBucketGuard`, IIP-66 separates **candidate-owned**
+self-stake (`bucket.Owner == cand.Owner`, protected by IIP-66
+`CandidateGuardRecord` and released via root-signed `OpReleaseSelfStake`) from
+**third-party endorsed** self-stake (`bucket.Owner != cand.Owner`):
+
+* **Binding on a third-party endorsed bucket:** At `BindBucketGuard`, if (b) or
+  (c) holds, the bucket's candidate exists, `bucket.Owner != cand.Owner`, and
+  the bucket is NOT already locked in a candidate's `protectedSelfStakeBuckets`
+  (`_protectedBucket` absent), the third-party endorser MAY bind its own IIP-65
+  `BucketGuard` (`_bucketGuard = 9`). Alternatively, a third-party holder MAY
+  bind a `BucketGuard` first and then endorse a candidate (`bucket.Owner !=
+  cand.Owner`) using `GuardedBucketOp` `OpEndorse` (`op = 9`, §6).
+* **Explicit `ENDORSER_CONSENT` (no unilateral candidate lock-in):** Binding an
+  IIP-66 `CandidateGuard` or calling `ACTIVATE_SELF_STAKE` MUST NEVER
+  unilaterally lock a third-party endorser's principal. To protect a third-party
+  endorsed self-stake bucket against forged classical ECDSA
+  `IntentToRevoke`/`Revoke` after an ECDSA break, the third-party endorser MUST
+  hold an active IIP-65 `BucketGuard` on `bucketIndex` and sign an explicit
+  `ENDORSER_CONSENT` message under FIPS 205 context
+  `IoTeX-PQ-Endorser-Consent-v1` (28 bytes, IIP-66 §3.2/§7):
+
+  ```
+  ENDORSER_CONSENT = qconDomain(32) || candidateID(20) || uint64(bucketIndex)
+                   || uint64(bucketGuardGeneration) || uint64(consentNonce)
+  ```
+
+  where `consentNonce = 0` at `BindCandidateGuard` and `GuardedCandidateOp.nonce`
+  at `ACTIVATE_SELF_STAKE`. Upon verifying that signature against the active
+  `BucketGuard` key, IIP-66 records `_endorserConsent` (`StakingNamespace` `23`)
+  and adds `bucketIndex` to `protectedSelfStakeBuckets` (tagged as third-party
+  consented). Classical ECDSA `CandidateEndorsement` (`IntentToRevoke`/`Revoke`)
+  on `bucketIndex` then fails with `ErrBucketGuarded` / `ErrCandidateGuarded`.
+* **Independent PQ exit without candidate lock-in:** The candidate's cold root
+  NEVER acquires authority over third-party principal (IIP-66
+  `OpReleaseSelfStake` MUST reject `bucket.Owner != cand.Owner` with
+  `ErrGuardScope`). Instead, the consenting third-party endorser exits
+  **exclusively under its own `BucketGuard` PQ key** via `GuardedBucketOp`
+  `OpIntentToRevoke` (`op = 7`) and `OpRevoke` (`op = 8`) (§6, §9.2), obeying
+  the existing `EndorsementWithdrawWaitingBlocks` delay and any `IIP-61`
+  candidate exit queue confirmation. Upon completed `OpRevoke`,
+  `_endorserConsent`, `protectedSelfStakeBuckets`, `_protectedBucket`, and the
+  endorsement record for `bucketIndex` are cleaned up atomically in the same
+  snapshot, leaving the endorser free to execute guarded `RESTAKE`
+  (`autoStake = false`), `UNSTAKE`, and `WITHDRAW` independently.
 
 *Rationale:* candidate-level operations (`CandidateActivate`,
 `CandidateDeactivate`, `CandidateTransferOwnership`, and the scheduled exit queue
 of IIP-61) can change a self-stake bucket's role and vote weight under the
 candidate's ECDSA key. They cannot be guarded without migrating candidate keys.
-Excluding self-stake and endorsed buckets in v1 keeps every path that changes a
-guarded bucket inside §6. Protecting delegate self-stake is left to the
-candidate-key migration of IIP-64 §4.7.
+Excluding candidate-owned self-stake in Stage 1 keeps every path that changes a
+guarded bucket inside §6. Protecting candidate-owned delegate self-stake is
+handled by IIP-66 (`CandidateGuardRecord` + `OpReleaseSelfStake`, IIP-66
+§3.2/§3.3), while third-party endorsed self-stake composes cleanly with this
+IIP's `BucketGuard` via `ENDORSER_CONSENT` and guarded endorsement ops `7–9` at
+`QConGuardHeight`.
 
 ### 4. State
 
@@ -418,9 +493,17 @@ message NewGuard { uint32 algID = 1; bytes publicKey = 2; bytes acceptSig = 3; }
 | 4 | CHANGE_CANDIDATE | As `ChangeCandidate`. `candidateName` MUST resolve, at execution time, to `expectedCandidateID` |
 | 5 | RESTAKE | As `Restake` with `duration` and `autoStake`, including the existing duration validation (duration 0 is accepted, as for `Restake`) |
 | 6 | ROTATE | Replace the key with `newGuard`. `generation += 1`. Rotating to the same key is permitted; it advances the counters and thereby invalidates every outstanding signed op |
-| 7 | `SET_REWARD_PIN` | Optional (`QSBHarmonizeHeight`): pin Class B bucket rewards either to enforced `autoStake` compounding or to a guard-pinned `rewardRecipient` (hash-hidden or `PQ_ONLY`), overriding account-level ECDSA reward routing (§13.4) |
+| 7 | `INTENT_TO_REVOKE` (`OpIntentToRevoke`) | Gated at `QConGuardHeight` (`EnableQConStageA`): third-party endorser initiates endorsement revocation on a guarded bucket (no op-specific fields). Sets endorsement `ExpireHeight` (including `EndorsementWithdrawWaitingBlocks` if active self-stake), §9.2 |
+| 8 | `REVOKE` (`OpRevoke`) | Gated at `QConGuardHeight` (`EnableQConStageA`): third-party endorser completes endorsement revocation (or requests/completes `IIP-61` candidate exit when active self-stake, no op-specific fields), atomically cleaning up `_endorserConsent`, `protectedSelfStakeBuckets`, `_protectedBucket`, and the endorsement record so the endorser can independently unstake/withdraw, §9.2 |
+| 9 | `ENDORSE` (`OpEndorse`) | Gated at `QConGuardHeight` (`EnableQConStageA`): third-party endorser (`bucket.Owner != cand.Owner`) creates a non-expiring endorsement on a guarded bucket not in `protectedCandidateBucket` (no op-specific fields), §9.2 |
+| 10 | `SET_REWARD_PIN` | Optional Stage 2 (`QSBVaultHeight` / `QSBHarmonizeHeight`): pin Class B bucket rewards either to enforced `autoStake` compounding or to a guard-pinned `rewardRecipient` (hash-hidden or `PQ_ONLY`), overriding account-level ECDSA reward routing (§13.4) |
 
-Unknown `op` values MUST be rejected. There is no generic inner-action wrapper.
+Unknown `op` values MUST be rejected. Ops `7–9` are invalid actions strictly
+before `QConGuardHeight`, carry no extra op-specific fields (`6–13` MUST be
+empty/zero), and reuse the exact Stage 1 `GuardedBucketOp` protobuf layout and
+`CALL` transcript (`IoTeX-PQ-Bucket-Call-v1`). Op `10` is invalid strictly
+before Stage 2 activation (`QSBVaultHeight` / `QSBHarmonizeHeight`). There is no
+generic inner-action wrapper.
 
 **Roles.** The authenticated outer sender is the **sponsor** (§13.8). It pays
 gas and advances its own account nonce, and has no other effect. The guard is
@@ -538,6 +621,13 @@ own context, following the IIP-64 naming convention (`IoTeX-PQ-<Purpose>-v1`):
 |---|---|---|
 | CALL | current guard key | `IoTeX-PQ-Bucket-Call-v1` (23 bytes) |
 | ACCEPT | incoming guard key | `IoTeX-PQ-Bucket-Accept-v1` (25 bytes) |
+
+*(Cross-IIP note: from `QConGuardHeight`, a third-party endorser's active
+`BucketGuard` key MAY also sign IIP-66's `ENDORSER_CONSENT` message under the
+dedicated 28-byte FIPS 205 context `IoTeX-PQ-Endorser-Consent-v1` over
+`qconDomain`, IIP-66 §7. Because both the FIPS 205 context and the chain domain
+differ, an `ENDORSER_CONSENT` signature can never replay as a `CALL` or
+`ACCEPT`, and vice versa.)*
 
 FIPS 205 prepends `0x00 || uint8(len(ctx)) || ctx` to the signed message, so the
 contexts are length-delimited and no context can be a prefix of another. The
@@ -757,7 +847,10 @@ always replay under the parameters they were produced with.
 
 #### 9.1 Stateless validation (failure = invalid action, not includable)
 
-Size (§8); valid UTF-8 in `candidateName`; known `op`; per-op field rules
+Size (§8); valid UTF-8 in `candidateName`; known `op` active at the block
+height (`1–6` from `QSBHeight`; `7–9` additionally require `QConGuardHeight` /
+`EnableQConStageA` and carry no op-specific fields; `10` additionally requires
+Stage 2 `QSBVaultHeight` / `QSBHarmonizeHeight`); per-op field rules
 (required fields present, all others at default); fixed lengths (20-byte
 addresses, 48-byte keys, 16,224-byte signatures, 32-byte `anchorHash`,
 `newGuard.algID = 0x12`); no zero address in `recipient`, `newOwner`, or
@@ -800,7 +893,9 @@ for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
    * TRANSFER: the `newOwner` rules of §6, each with `ErrGuardScope`:
      `newOwner` differs from the current owner; then, with `clearGuard`,
      `newOwner` is not a native protocol address and has no contract code.
-   * CHANGE_CANDIDATE: `candidateName` resolves to a candidate
+   * CHANGE_CANDIDATE: from `QConGuardHeight` (when delegate endorsement is
+     enabled), the bucket is not endorsed (`ErrInvalidBucketType`);
+     `candidateName` resolves to a candidate
      (`ErrCandidateNotExist`); its identifier equals `expectedCandidateID`
      (`ErrCandidateMismatch`); the bucket's current candidate exists
      (`ErrCandidateNotExist`); the bucket is not unstaked
@@ -811,11 +906,49 @@ for the op (e.g. restake duration bound, candidate-name format); intrinsic gas.
      reduced, `autoStake` is off (`ErrInvalidBucketType`) and the staked
      duration has elapsed (`ErrReduceDurationBeforeMaturity`).
    * ROTATE: none.
+   * `ENDORSE` (`op = 9`, from `QConGuardHeight`): the bucket is NOT in
+     `protectedCandidateBucket` (`ErrCandidateGuarded`); the bucket's candidate
+     exists (`ErrCandidateNotExist`); `bucket.Owner != candidate.Owner`
+     (`ErrGuardScope` — candidate owners cannot endorse their own bucket via
+     `BucketGuard`); existing `validateEndorsement` preconditions pass. On
+     apply, writes an active non-expiring endorsement (`ExpireHeight =
+     endorsementNotExpireHeight`) via `EndorsementStateManager.PutWithAuth`
+     under the `OpEndorse` grant.
+   * `INTENT_TO_REVOKE` (`op = 7`, from `QConGuardHeight`): the bucket's
+     candidate exists (`ErrCandidateNotExist`); if `bucket.Owner ==
+     candidate.Owner` and the bucket is in `protectedCandidateBucket`, fail
+     `ErrCandidateGuarded`; existing `validateIntentToRevokeEndorsement`
+     preconditions pass. On apply, writes `ExpireHeight = blockHeight` (plus
+     `EndorsementWithdrawWaitingBlocks` if the bucket is active self-stake) via
+     `PutWithAuth` under the `OpIntentToRevoke` grant.
+   * `REVOKE` (`op = 8`, from `QConGuardHeight`): the bucket's candidate exists
+     (`ErrCandidateNotExist`); if `bucket.Owner == candidate.Owner` and the
+     bucket is in `protectedCandidateBucket`, fail `ErrCandidateGuarded`;
+     existing `validateRevokeEndorsement` preconditions pass (including
+     `EndorsementWithdrawWaitingBlocks`). If `candidate.SelfStakeBucketIdx ==
+     bucket.Index`:
+     * when the `IIP-61` candidate exit queue is active
+       (`!NoCandidateExitQueue`): if `candidate.DeactivatedAt == 0`, apply
+       requests third-party candidate deactivation (emitting
+       `CandidateDeactivationRequested`) and retains the endorsement until the
+       scheduled exit height; if `candidate.DeactivatedAt ==
+       candidateExitRequested`, fail `ErrExitNotScheduled`; if
+       `candidate.DeactivatedAt > blockHeight`, fail `ErrExitNotReady`;
+     * once the scheduled exit height is reached (or when
+       `NoCandidateExitQueue`), dry-run candidate self-stake clearing in step 5,
+       and in step 7 complete third-party deactivation / clear self-stake (also
+       deducting any frozen self-stake bonus from an active IIP-66
+       `EmergencyElectionFreeze`), atomically remove `bucket.Index` from
+       `_endorserConsent`, `protectedSelfStakeBuckets`, and `_protectedBucket`
+       when `bucket.Owner != candidate.Owner`, and delete the endorsement via
+       `DeleteWithAuth` under the `OpRevoke` grant.
 
-   Then the vote updates of the existing handler, with its statuses. The scope
-   rules of §3 keep a guarded bucket from being endorsed or a self-stake
-   bucket, so the endorsement and self-stake checks cannot fail here, and an
-   implementation MAY omit them.
+   Then the vote updates of the existing handler, with its statuses. Strictly
+   before `QConGuardHeight`, the scope rules of §3 keep a guarded bucket from
+   being endorsed or a self-stake bucket, so the endorsement and self-stake
+   checks cannot fail there; from `QConGuardHeight`, those checks MUST run so
+   guarded third-party endorsed buckets obey `EndorsementWithdrawWaitingBlocks`,
+   `IIP-61` exit timing, and active `EmergencyElectionFreeze` vote accounting.
 6. From `QSBHarmonizeHeight`, enforce §13.8 execution-position `CipherRegistry`
    (`0x670001`) tier eligibility and §13.2/§13.4 pending-recovery freeze checks
    before granting authority. Verify CALL, then ACCEPT if present
@@ -920,17 +1053,47 @@ guard signature leads out of the Guarded state.*
 | TRANSFER + `newGuard` | owner := `newOwner` | key := new; `generation+1`; `nonce+1`; `boundHeight` := height |
 | TRANSFER + `clearGuard` | owner := `newOwner` | tombstone (`algID 0`, empty key); `generation+1`; `nonce+1`; `boundHeight` := height |
 | ROTATE | none | key := new; `generation+1`; `nonce+1`; `boundHeight` := height |
+| `INTENT_TO_REVOKE` / `REVOKE` / `ENDORSE` (`QConGuardHeight`) | endorsement state transition (and IIP-61 deactivation + third-party consent/protection cleanup on completed `REVOKE`, §9.2) | `nonce+1`; other fields unchanged |
+| `SET_REWARD_PIN` (Stage 2) | updates Class B reward pin in `_stakingGuardV2` (§13.4) | `nonce+1`; other fields unchanged |
 
-#### 9.5 Receipt statuses
+#### 9.5 Receipt statuses and Unified Cross-IIP 64–68 Allocation Table
 
-New `ReceiptStatus` values, as assigned in `iotex-proto` v0.6.14:
+Stage 1 `ReceiptStatus` values, as assigned in `iotex-proto` v0.6.14:
 `ErrBucketGuarded = 216`, `ErrBucketNotGuarded = 217`, `ErrGuardMismatch = 218`,
 `ErrGuardSignature = 219`, `ErrGuardScope = 220`, `ErrCandidateMismatch = 221`.
 A counter overflow (§4) is reported as `ErrGuardMismatch`; there is no separate
-status.
-Existing `ErrInvalidBucketIndex (202)` and `ErrUnauthorizedOperator (203)` are
-reused as stated. The `ActionCore` oneof fields are `bindBucketGuard = 59` and
-`guardedBucketOp = 60` (`iotex-proto` v0.6.14).
+status. Existing `ErrInvalidBucketIndex (202)` and
+`ErrUnauthorizedOperator (203)` are reused as stated. The Stage 1 `ActionCore`
+oneof fields are `bindBucketGuard = 59` and `guardedBucketOp = 60`
+(`iotex-proto` v0.6.14).
+
+**Unified Cross-IIP 64–68 Wire & Storage Allocation Table.** All `ActionCore`
+oneof tags (`56–79`), `ReceiptStatus` values (`200–245`), and
+`state.StakingNamespace` key prefix tags (`0–23` plus isolated `iip68`
+namespace) MUST obey this unified registry — identical to IIP-66 Draft 4 §3.1 —
+with **zero overlap** across IIP-64 through IIP-68. Stage 2 IIP-65 extensions
+explicitly avoid colliding with IIP-66's `ActionCore` `61–65`, `ReceiptStatus`
+`222–224`, and `StakingNamespace` `14–23`:
+
+| Surface | ID / Tag | Symbol / Record | IIP / Stage | Notes |
+|---|---|---|---|---|
+| `ActionCore.action` | `56–58` | `setCommissionRate` (`56`), `setVoterRewardOptIn` (`57`), `setVoterRewardDestination` (`58`) | `IIP-59` | Deployed (`iotex-proto` `v0.6.14`) |
+| `ActionCore.action` | `59–60` | `bindBucketGuard` (`59`), `guardedBucketOp` (`60`) | `IIP-65` Stage 1 | Shipped (`iotex-proto` `v0.6.14`); prototype Stage 2 vault multiplexing MUST migrate to `66–75` before Stage 2 activation |
+| `ActionCore.action` | `61–65` | `bindCandidateGuard` (`61`), `guardedCandidateOp` (`62`), `submitEpochCheckpoint` (`63`), `emergencyElectionFreeze` (`64`), `submitResumeHorizon` (`65`) | `IIP-66` | Reserved for `IIP-66`; `IIP-65` MUST NOT use `61–65` |
+| `ActionCore.action` | `66–75` | `vaultCreate` (`66`), `vaultAddDeposit` (`67`), `vaultCoSignedOp` (`68`), `vaultGuardOp` (`69`), `vaultInitiateExit` (`70`), `vaultFinalizeExit` (`71`), `guardUnbindInitiate` (`72`), `guardUnbindCancel` (`73`), `cancelAndEscape` (`74`), `guardUnbindFinalize` (`75`) | `IIP-65` Stage 2 | Reserved (`10` slots for Class A Vaults & Class B Recovery) |
+| `ActionCore.action` | `76–77` | `attachBountyGuard` (`76`), `guardedBountyClaim` (`77`) | `IIP-68` | Reserved for native `BountyGuard` actions |
+| `ActionCore.action` | `78–79` | Reserved expansion | Cross-IIP `64–68` | Unallocated |
+| `ReceiptStatus` | `200–215` | Existing staking codes | Core staking | Deployed (`iotex-proto` `v0.6.14`) |
+| `ReceiptStatus` | `216–221` | `ErrBucketGuarded` (`216`), `ErrBucketNotGuarded` (`217`), `ErrGuardMismatch` (`218`), `ErrGuardSignature` (`219`), `ErrGuardScope` (`220`), `ErrCandidateMismatch` (`221`) | `IIP-65` Stage 1 | Shipped (`iotex-proto` `v0.6.14`); `218–220` shared with `IIP-66` & `IIP-68` |
+| `ReceiptStatus` | `222–224` | `ErrCandidateGuarded` (`222`), `ErrCandidateNotGuarded` (`223`), `ErrDuplicateCandidatePQKey` (`224`) | `IIP-66` | Reserved for `IIP-66`; `IIP-65` MUST NOT use `222–224` |
+| `ReceiptStatus` | `225–238` | `ErrClassMismatch` (`225`), `ErrVaultUnbinding` (`226`), `ErrVaultClosed` (`227`), `ErrAlreadyUnbinding` (`228`), `ErrUnbindNotElapsed` (`229`), `ErrUnbindElapsed` (`230`), `ErrCancelCooldown` (`231`), `ErrStaleRequestId` (`232`), `ErrFutureRequestId` (`233`), `ErrBelowMinBalance` (`234`), `ErrGuardQuarantined` (`235`), `ErrPendingRecoveryFreeze` (`236`), `ErrBountyEncumbered` (`237`), `ErrUnsafeClassACustody` (`238`) | `IIP-65` Stage 2 | Reserved (`14` Stage 2 statuses) |
+| `ReceiptStatus` | `239–245` | `IIP-68` & expansion | `IIP-68` / Reserved | Unallocated |
+| `StakingNamespace` | `0–8` | `_const` (`0`), `_bucket` (`1`), `_voterIndex` (`2`), `_candIndex` (`3`), `_endorsement` (`4`), `_candidateRewardSnapshot` (`5`), `LSDVoterIndexPrefix` (`6`), `eracow.ControlPrefix` (`7`), `eracow.EntryPrefix` (`8`) | Core / `IIP-59` / LSD / EraCoW | Deployed |
+| `StakingNamespace` | `9` | `_bucketGuard` | `IIP-65` Stage 1 | Class B guard; `key = 0x09 \|\| uint64_be(bucketIndex)` |
+| `StakingNamespace` | `10–13` | `_vaultBucket` (`10`), `_vaultGuard` (`11`), `_vaultMeta` (`12`), `_stakingGuardV2` (`13`) | `IIP-65` Stage 2 | Reserved (`10–12` Class A vaults; `13` Class B V2 recovery/reward-pin metadata); isolated from `9` and `14–23` |
+| `StakingNamespace` | `14–23` | `_candGuard` (`14`), `_subtreeCert` (`15`), `_consensusCursor` (`16`, retired), `_epochCheckpoint` (`17`), `_epochCommittee` (`18`), `_usedXMSSKey` (`19`), `_protectedBucket` (`20`), `_protectedBucketMeta` (`21`), `_electionFreeze` (`22`), `_endorserConsent` (`23`) | `IIP-66` | Reserved for `IIP-66`; `IIP-65` MUST NOT use `14–23` |
+| `iip68` namespace | `B`, `C`, `R` | `BountyRecord`, `BountySlot`, reservation | `IIP-68` | Dedicated namespace; zero collision with `StakingNamespace` |
+| EVM system contracts | `0x640001`, `0x650001`, `0x670001`, `0x670002` | `PQKeyRegistry`, `PQAssetVault`, `CipherRegistry`, `BountyVaultRegistry` | `IIP-64`, `IIP-65`, `IIP-67` | Contract storage; no `StakingNamespace` tag used |
 
 #### 9.6 Mempool policy (non-consensus)
 
@@ -949,7 +1112,7 @@ On a guarded bucket:
 |---|---|
 | `Unstake`, `WithdrawStake`, `TransferStake` (including consignment), `ChangeCandidate`, `Restake` | Failed receipt `ErrBucketGuarded` |
 | `MigrateStake` | Failed receipt `ErrBucketGuarded` (leaving to ERC-721 control is not permitted) |
-| `CandidateActivate` targeting it / `CandidateEndorsement` on it | Failed receipt `ErrBucketGuarded` |
+| `CandidateActivate` targeting it / `CandidateEndorsement` on it | Failed receipt `ErrBucketGuarded` (from `QConGuardHeight`, `CandidateActivate` MAY target a guarded third-party bucket that holds an active non-expiring endorsement for that candidate; classical `CandidateEndorsement` remains rejected and endorsers use `GuardedBucketOp` ops `7–9`) |
 | `DepositToStake` | Unchanged (permitted to anyone under the existing conditions; guard state untouched) |
 | IIP-59 `AddDepositForCompound` | Unchanged (permitted; guard state untouched) |
 
@@ -976,9 +1139,12 @@ endorsement record carries an explicit authorization:
   rejected with `ErrBucketGuarded`.
 * **Guard grant.** A grant is produced only by successful verification
   (§9.2 step 6). It is scoped to `(bucketIndex, generation, nonce, op)` and
-  covers only the fields that op changes: UNSTAKE the unstake time; WITHDRAW the
-  deletion; TRANSFER the owner; CHANGE_CANDIDATE the candidate; RESTAKE the
-  duration, the stake start time, and `autoStake`; ROTATE none.
+  covers only the fields or endorsement writes that op changes: UNSTAKE the
+  unstake time; WITHDRAW the deletion; TRANSFER the owner; CHANGE_CANDIDATE the
+  candidate; RESTAKE the duration, the stake start time, and `autoStake`; ROTATE
+  none; and, from `QConGuardHeight`, `ENDORSE` / `INTENT_TO_REVOKE` the
+  endorsement record write (`PutWithAuth`) and `REVOKE` the endorsement record
+  deletion (`DeleteWithAuth`) plus third-party consent/protection cleanup.
 * **Recovery grant**, only after §13.2/§13.4 delayed-recovery finalization
   checks; scoped to the exact bucket, generation, and pending request. It
   cannot bypass staking maturity, native withdrawal waits, or an active IIP-68
@@ -1034,7 +1200,9 @@ event BucketGuard(uint64 indexed bucketIndex, uint64 indexed op, bytes32 indexed
   Keccak-256 of
   `BucketGuard(uint64,uint64,bytes32,uint64,uint64,address,address)`.
 * `topic[1]` = `bucketIndex`, and `topic[2]` = `op`, each ABI-encoded (left-padded
-  to 32 bytes). `op = 0` denotes BIND, and 1–6 the ops in §6.
+  to 32 bytes). `op = 0` denotes BIND, `1–6` the Stage 1 ops in §6, `7–9` the
+  `QConGuardHeight` guarded endorsement ops (`INTENT_TO_REVOKE`, `REVOKE`,
+  `ENDORSE`), and `10` the Stage 2 `SET_REWARD_PIN` op.
 * `topic[3]` = `guardKeyID` of the bucket's guard key after the operation, where
 
   ```
@@ -1181,18 +1349,21 @@ owned by its restored addresses. Scanning the logs itself is not practical,
 because nodes limit the block range of a log query. Wallets MAY keep
 non-consensus metadata (vault and key indices per bucket) to speed this up.
 
-### 13. Class A Co-Custody Vaults, IIP-67 Harmonization, and ERC-20 Extensions (Draft 6)
+### 13. Stage 2: Class A Co-Custody Vaults, Class B Recovery, IIP-67 Harmonization, and ERC-20 Extensions (Draft 6)
 
 Draft 5 extended the protocol with a second, strictly non-convertible bucket
 class (**Class A**) and hardened the state machine, nonce isolation, and
 recovery semantics across both classes. Draft 6 harmonizes §13 with IIP-64
 (`Type 0x05` / `0x64000B`), IIP-67 (`CipherRegistry` `0x670001` and terminal
 quarantine), and forward IIP-68 (`BountyGuard`) composition, and adds a
-companion EVM `ERC-20` co-custody vault profile (`§13.7`), targeting Mainnet
-activation in **Phase III (Days 56–80 · Feb 2027)** at `QSBHarmonizeHeight` (or
-`QSBHeight` when activated together). Because Draft 4 was never activated on
-mainnet, the state layout and extensions in this section supersede §4's
-`BucketGuard` at activation (with §4's `nonce` renamed to `guardNonce`).
+companion EVM `ERC-20` co-custody vault profile (`§13.7`). Per §1, Stage 2 is
+gated on **independent hardfork feature flags** (`QSBVaultHeight` /
+`QSBHarmonizeHeight`, `>= QSBHeight`) with disjoint `ActionCore` tags
+(`66–75`), `ReceiptStatus` codes (`225–238`), and `StakingNamespace` prefixes
+(`10–13`), so Stage 1 Core `BucketGuard` (`_bucketGuard = 9`, actions `59–60`,
+statuses `216–221`) activates independently and remains backward-compatible across
+upgrades, and Stage 2 can either activate at a separate fork height or be split
+into a companion IIP without changing any wire, status, or storage IDs.
 
 #### 13.1 Bucket classes and strict non-convertibility
 
@@ -1220,11 +1391,13 @@ withdrawal cooldowns.
 A single shared nonce incremented on every bucket mutation allows an adversarial
 or automated ECDSA caller (or IIP-59 auto-compounding) to front-run and
 repeatedly invalidate an offline-signed SLH-DSA cancel or rescue transaction.
-Draft 6 supersedes §4's `BucketGuard` with `BucketGuardV2` (retaining prefix
-`_bucketGuard = 9` for Class B) and adds dedicated native vault namespaces
-`_vaultBucket = 10` (for `VaultBucket`), `_vaultGuard = 11` (for Class A
-`BucketGuardV2`, avoiding key collision with `_bucketGuard = 9`), and
-`_vaultMeta = 12` (for the monotonic `uint64 totalVaultCount` starting at `0`):
+Stage 2 preserves Stage 1's `_bucketGuard = 9` (`BucketGuard`) intact for
+backward compatibility and adds four dedicated `StakingNamespace` prefixes
+(§9.5, strictly non-overlapping with `_bucketGuard = 9` and IIP-66's `14–23`):
+`_vaultBucket = 10` (for Class A `VaultBucket`), `_vaultGuard = 11` (for Class A
+`BucketGuardV2`), `_vaultMeta = 12` (for the monotonic `uint64 totalVaultCount`
+starting at `0`), and `_stakingGuardV2 = 13` (for Class B `BucketGuardV2`
+recovery and reward-pin metadata synchronized with `_bucketGuard = 9`):
 
 ```protobuf
 message BucketGuardV2 {
@@ -1534,7 +1707,8 @@ buckets** (`irrevocable = true`); healthy hard locks remain intact.
     `cancelCooldown` retained), restoring owner staking control.
 * **Pending-request freeze on Class B:** While `PendingUnbind` is active, **all
   ordinary `GuardedBucketOp` mutations (`UNSTAKE`, `WITHDRAW`, `TRANSFER`,
-  `CHANGE_CANDIDATE`, `RESTAKE`, `ROTATE`, `SET_REWARD_PIN`) are denied**
+  `CHANGE_CANDIDATE`, `RESTAKE`, `ROTATE`, `INTENT_TO_REVOKE`, `REVOKE`,
+  `ENDORSE`, `SET_REWARD_PIN`) are denied**
   (only healthy `GuardUnbindCancel` or atomic `CancelAndRotateOwner` /
   `CancelAndTransfer` may resolve a non-quarantined pending request). This
   ensures no ordinary mutation can indirectly cancel or delay recovery.
@@ -1564,7 +1738,7 @@ buckets** (`irrevocable = true`); healthy hard locks remain intact.
   `nextRequestId`, `expiresAt`, candidate, duration, and `autoStake` settings
   (never reverting an epoch reward batch and never altering voting/reward
   eligibility). Additionally, under `W-04(c)`, Class B `BindBucketGuard`
-  (`ACCEPT_B_V2`), `SET_REWARD_PIN` (`GuardedBucketOp` `op = 7`), and
+  (`ACCEPT_B_V2`), `SET_REWARD_PIN` (`GuardedBucketOp` `op = 10`), and
   `CancelAndRotateOwner` MAY pin a bucket's reward routing (`pinAutoStake = true`
   enforced compounding into the guarded bucket, or an explicit hash-hidden /
   `PQ_ONLY` `rewardPinRecipient`). When pinned, shared reward accounting and
@@ -1681,16 +1855,23 @@ VAULT_RECOVERY  = qsbDomain(32) || uint32 bucketClass || uint64 vaultIndex
 | `GuardUnbindFinalize` (B) | — | `empty` | `+1` | — | — | `nil` | — |
 | Class B `ROTATE` / `TRANSFER` / `WITHDRAW` (`pending == nil`) | per §9.4 | per §9.4 | `+1` (or del) | `+1` | — | `nil` | — |
 
-New Draft 5/6 receipt statuses (to be allocated in `iotex-proto` alongside
-§9.5): `ErrClassMismatch`, `ErrVaultUnbinding`, `ErrVaultClosed`,
-`ErrAlreadyUnbinding`, `ErrUnbindNotElapsed`, `ErrUnbindElapsed`,
-`ErrCancelCooldown`, `ErrStaleRequestId`, `ErrFutureRequestId`,
-`ErrBelowMinBalance`, `ErrGuardQuarantined`, `ErrPendingRecoveryFreeze`,
-`ErrBountyEncumbered`, `ErrUnsafeClassACustody`. Default Draft 6 parameters
-(`UNBIND_DELAY_SECONDS = 7,776,000`, `POST_CANCEL_COOLDOWN = 86,400`,
-`MIN_VAULT_BALANCE = 100 IOTX` = `10^20` Rau), `QSBSizeV2` entries, protobuf
-oneof IDs, ABI selectors, and updated test vectors MUST be finalized in `ParamsV2`
-and `assets/iip-qsb/vectors/` before this IIP leaves Draft.
+Stage 2 `ReceiptStatus` values (`225–238`, allocated in the Unified Cross-IIP
+64–68 Allocation Table in §9.5 with zero overlap against Stage 1 `216–221` and
+IIP-66 `222–224`): `ErrClassMismatch = 225`, `ErrVaultUnbinding = 226`,
+`ErrVaultClosed = 227`, `ErrAlreadyUnbinding = 228`, `ErrUnbindNotElapsed =
+229`, `ErrUnbindElapsed = 230`, `ErrCancelCooldown = 231`, `ErrStaleRequestId =
+232`, `ErrFutureRequestId = 233`, `ErrBelowMinBalance = 234`,
+`ErrGuardQuarantined = 235`, `ErrPendingRecoveryFreeze = 236`,
+`ErrBountyEncumbered = 237`, `ErrUnsafeClassACustody = 238`. Stage 2
+`ActionCore.action` oneof tags are `66–75` (`vaultCreate = 66` through
+`guardUnbindFinalize = 75`, non-overlapping with IIP-66's `61–65`), and Stage 2
+`StakingNamespace` prefixes are `10–13` (`_vaultBucket`, `_vaultGuard`,
+`_vaultMeta`, `_stakingGuardV2`, non-overlapping with `_bucketGuard = 9` and
+IIP-66's `14–23`). Default Stage 2 parameters (`UNBIND_DELAY_SECONDS =
+7,776,000`, `POST_CANCEL_COOLDOWN = 86,400`, `MIN_VAULT_BALANCE = 100 IOTX` =
+`10^20` Rau), `QSBSizeV2` entries, ABI selectors, and updated test vectors MUST
+be finalized in `ParamsV2` and `assets/iip-qsb/vectors/` before Stage 2 leaves
+Draft.
 
 * **Mempool pre-verification and `eth_estimateGas` preflight (non-consensus):**
   The mempool admission policy of §9.6 extends to all Class A vault and Class B
@@ -1700,7 +1881,8 @@ and `assets/iip-qsb/vectors/` before this IIP leaves Draft.
   preflight check and return an explicit RPC error for deterministically failing
   vault/guard calls rather than returning intrinsic gas. Web3 clients MUST check
   `receipt.status == 1` for success (native rejections may surface non-zero
-  IoTeX `ReceiptStatus` codes such as `216–221`).
+  IoTeX `ReceiptStatus` codes such as `216–221` for Stage 1 and `225–238` for
+  Stage 2).
 
 #### 13.6 Adversarial model summary
 
@@ -1955,8 +2137,8 @@ Normative invariants for `PQAssetVault`:
 
 #### 13.8 `IIP-67` harmonization, `Type 0x05` sponsor decoupling, and `IIP-68` composition
 
-From `QSBHarmonizeHeight` (Phase III: Days 56–80 · Feb 2027), every native Class
-A/B path and `PQAssetVault` enforces four cross-IIP conformance contracts:
+From `QSBHarmonizeHeight`, every native Class A/B path and `PQAssetVault`
+enforces four cross-IIP conformance contracts:
 
 1. **Checked `uint32 algID ↔ uint16 schemeId` adapter & algorithm floor:**
    Native `uint32 algID` remains 4 bytes in §4/§7/§13.2. Before querying
@@ -1988,11 +2170,23 @@ A/B path and `PQAssetVault` enforces four cross-IIP conformance contracts:
    `TRANSFER` with `newGuard`, and ordinary guard authorization in this
    conservative profile (even for hash-based `TIER_2_ACTIVE` variants) until an
    explicit future parameter version activates `TIER_2_ACTIVE` or dual-guard
-   `TIER_1_COMBINER` AND-bundles. Under `IIP-67` (`QUARANTINE_TERMINAL`), a
-   quarantined `schemeId` remains terminal and replacement schemes receive a new
-   ID. `IIP-65` nevertheless maintains and snapshots monotonic `quarantineEpoch`
-   per scheme so any historical or future eligibility change can never restore
-   cancellation authority on an affected pending request.
+   `TIER_1_COMBINER` AND-bundles. **Per-role anchor survival:** aligned with
+   `IIP-67` and `IIP-66 §2`, `CipherRegistry` (`0x670001`) MUST enforce
+   `TIER_2_ANCHOR` survival **separately per distinct cryptographic role**
+   (never as a single undifferentiated global pool): `IIP-65` bucket/vault guard
+   verification (`ROLE_BUCKET_GUARD`, initially `{0x0012}` `SLH-DSA-SHA2-192s`)
+   is tracked independently from `IIP-66`'s consensus vote (`ROLE_CONSENSUS_VOTE`),
+   sub-root/checkpoint/P2P (`ROLE_SUBROOT_CHECKPOINT_P2P`), and cold-root
+   (`ROLE_COLD_ROOT`) roles. Quarantining `0x0012` MUST fail unless a
+   role-compatible surviving stateless-hash `TIER_2_ANCHOR` (e.g., `0x0022`
+   `SLH-DSA-SHAKE-192s` after activation under a new parameter version) is
+   already active for each affected role; an anchor from an incompatible role
+   (such as stateful `XMSS` `0x0030`) NEVER satisfies `ROLE_BUCKET_GUARD`
+   survival. Under `IIP-67` (`QUARANTINE_TERMINAL`), a quarantined `schemeId`
+   remains terminal and replacement schemes receive a new ID. `IIP-65`
+   nevertheless maintains and snapshots monotonic `quarantineEpoch` per scheme
+   so any historical or future eligibility change can never restore cancellation
+   authority on an affected pending request.
 
 3. **`Type 0x05` (`0x64000B`) healthy sponsor decoupling & four-domain nonce isolation:**
    Accept IIP-64 `Type 0x05` in Hybrid and PQ-Only modes as an outer transport
@@ -2029,9 +2223,6 @@ A/B path and `PQAssetVault` enforces four cross-IIP conformance contracts:
      maturity and withdrawal-wait rules).
    * Quarantine of an `IIP-68` bounty challenge scheme alone does NOT quarantine
      the bucket's `IIP-65` authorization guard.
-5. **100-Day End-to-End Rollout Alignment:** Mainnet activation of this
-   harmonized Draft 6 profile (together with `PQAssetVault` and forward `IIP-68`
-   composition) targets **Phase III (Days 56–80 · Feb 2027)**.
 
 ## Rationale
 
@@ -2333,6 +2524,45 @@ The following must be covered before activation:
     cannot close a `WON` bounty before permissionless `RELEASE` to `PAID`;
     `CancelAndRotateOwner` preserves `IIP-68` bounty state and `lockUntilBlock`,
     while `CancelAndTransfer` rejects on `OPEN`/`WON`.
+  * `IIP-66` Stage A third-party endorser PQ consent & independent PQ exit
+    (§3, §6, §9.2): `OpEndorse` (`op = 9`), `OpIntentToRevoke` (`op = 7`), and
+    `OpRevoke` (`op = 8`) are rejected strictly before `QConGuardHeight` and
+    carry no op-specific fields; `OpEndorse` rejects `bucket.Owner ==
+    cand.Owner` with `ErrGuardScope`; a third-party endorser binds
+    `BucketGuard`, endorses via `OpEndorse`, and consents via
+    `ENDORSER_CONSENT` (`IoTeX-PQ-Endorser-Consent-v1`); classical ECDSA
+    `IntentToRevoke`/`Revoke` is blocked while consented; the consenting
+    endorser exits independently via `OpIntentToRevoke` → waiting period
+    (`EndorsementWithdrawWaitingBlocks`, failing 1 block early) → `OpRevoke`
+    (requesting and completing `IIP-61` candidate deactivation when active
+    self-stake), atomically clearing `_endorserConsent`,
+    `protectedSelfStakeBuckets`, `_protectedBucket`, and the endorsement record,
+    followed by independent PQ `RESTAKE`/`UNSTAKE`/`WITHDRAW`.
+  * Independent Stage 1 / Stage 2 feature-gate boundaries (§1, §9.5): verify
+    Stage 1 (`EnableBucketGuard`, actions `59–60`, `_bucketGuard = 9`, statuses
+    `216–221`) operates cleanly while `EnableQConStageA`, `EnableQSBVault`, and
+    `EnableQSBHarmonize` are disabled, and verify zero tag/status/namespace
+    overlap with `IIP-66` (`61–65`, `222–224`, `14–23`) and `IIP-68`.
+
+## Informative Rollout Notes
+
+*(Non-normative planning guidance; calendar targets do not alter consensus rules
+or fork-height prerequisites in §1.)*
+
+Stage 1 Core `BucketGuard` (`QSBHeight` / `EnableBucketGuard`, actions `59–60`,
+`_bucketGuard = 9`, statuses `216–221`) is designed to activate first as a
+self-contained upgrade requiring no EVM precompile or `CipherRegistry`, serving
+as the upstream foundation for `IIP-66` (`QConGuardHeight`, activating ops `7–9`
+and third-party endorser `ENDORSER_CONSENT`) and `IIP-68`. Stage 2 Class A
+Co-Custody Vaults, Class B Recovery Window, `PQAssetVault` (`0x...650001`), and
+`IIP-67` harmonization (`QSBVaultHeight` / `QSBHarmonizeHeight`, actions
+`66–75`, namespaces `10–13`, statuses `225–238`, `GuardedBucketOp` `op = 10`)
+activate independently once `IIP-64` (`Type 0x05` / `0x64000B`) and `IIP-67`
+(`CipherRegistry` `0x670001`) are live and all Stage 2 test vectors and audits
+are complete. Because Stage 1 and Stage 2 are decoupled by independent feature
+flags and disjoint wire/status/storage allocations, Stage 2 may either activate
+at a later fork height or be spun out into a companion IIP without altering any
+Stage 1 or cross-IIP identifier.
 
 ## Implementation
 
@@ -2454,10 +2684,16 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
   mempool policy (§9.6) keep them from becoming a cheap data channel.
 * **Hardware wallets.** Current hardware wallets cannot produce SLH-DSA
   signatures. The offline-signing workflow of §12.3 is the interim answer.
-* **Residual exposure.** Delegate operator and reward keys, delegate self-stake
-  buckets, contract-staking buckets, liquid balances, and IIP-59 reward routing
-  all remain ECDSA-controlled until later IIPs. An elected candidate's operator
-  identity remains ECDSA-controlled even when the votes for it are guarded.
+* **Residual exposure.** Under Stage 1 alone, delegate operator and consensus
+  keys (governing IoTeX's 36 elected consensus delegates rotating 24 active
+  block producers per epoch, with `17..24` active PQ-ready epoch seats and
+  fixed BFT quorum 17), candidate-owned self-stake buckets, contract-staking
+  buckets, liquid balances, and account-level IIP-59 reward routing remain
+  ECDSA-controlled until companion IIPs activate. Delegate operator/consensus
+  keys and candidate-owned self-stake buckets are migrated by IIP-66
+  (`CandidateGuardRecord` + `OpReleaseSelfStake`), while third-party endorsed
+  self-stake buckets compose with this IIP's `BucketGuard` via
+  `ENDORSER_CONSENT` and guarded endorsement ops `7–9` at `QConGuardHeight`.
 * **Implementation risk.** This IIP adds consensus-critical SLH-DSA verification.
   The library version MUST be pinned, the implementation MUST be tested against
   ACVP vectors, decoding MUST be fuzzed, and the implementation SHOULD receive an
@@ -2498,11 +2734,40 @@ benchmarks of §8 on linux/amd64 and native linux/arm64.
 
 ## Revision History
 
-**Draft 6 (2026-12-04)** harmonizes IIP-65 with IIP-64 (`Type 0x05` /
-`0x64000B`), IIP-67 (`CipherRegistry` `0x670001`), and forward IIP-68
-(`BountyGuard`) composition, adds the companion `PQAssetVault` ERC-20 co-custody
-profile, and aligns Mainnet activation with **Phase III (Days 56–80 · Feb
-2027)** while preserving 100% of Draft 5's Class B + Class A architecture:
+**Draft 6 (2026-12-04, harmonized 2026-12-09)** harmonizes IIP-65 with IIP-64
+(`Type 0x05` / `0x64000B`), IIP-66 Draft 4 (Unified Cross-IIP 64–68 allocation
+table & B2 third-party endorser PQ consent/exit), IIP-67 (`CipherRegistry`
+`0x670001` & per-role anchor survival), and forward IIP-68 (`BountyGuard`)
+composition, adds the companion `PQAssetVault` ERC-20 co-custody profile, and
+decouples Stage 1 BucketGuard from Stage 2 Class A Vaults & Class B Recovery
+via independent hardfork feature flags:
+
+* **2026-12-09 Cross-IIP 64–68 harmonization & modular staging:**
+  * §1, §9.5, §13, §13.2, §13.5: publishes the Unified Cross-IIP 64–68 Wire &
+    Storage Allocation Table aligned 100% with IIP-66 Draft 4 §3.1 — Stage 1
+    BucketGuard (`ActionCore` `59–60`, `ReceiptStatus` `216–221`,
+    `StakingNamespace` `9` `_bucketGuard`) and Stage 2 Class A Vaults / Class B
+    Recovery (`ActionCore` `66–75`, `ReceiptStatus` `225–238`,
+    `StakingNamespace` `10–13` `_vaultBucket`, `_vaultGuard`, `_vaultMeta`,
+    `_stakingGuardV2`), explicitly avoiding IIP-66's `61–65`, `222–224`, and
+    `14–23`; decouples Stage 1 (`EnableBucketGuard`) and Stage 2
+    (`EnableQSBVault` / `EnableQSBHarmonize`) on independent hardfork feature
+    flags so Stage 1 activates without waiting for Class A Vaults and preserves
+    `_bucketGuard = 9` unchanged.
+  * §3, §6, §7, §9.1, §9.2, §9.4, §10, §11, Test Cases: adds IIP-66 Stage A
+    (`QConGuardHeight`) guarded endorsement operations (`op = 7`
+    `INTENT_TO_REVOKE`, `op = 8` `REVOKE`, `op = 9` `ENDORSE`) and documents
+    `ENDORSER_CONSENT` (`IoTeX-PQ-Endorser-Consent-v1`) so third-party
+    endorsers can protect endorsed self-stake and independently revoke/exit
+    under their own PQ `BucketGuard` key without candidate lock-in; reassigns
+    Stage 2 `SET_REWARD_PIN` to `op = 10` to eliminate collision with
+    `OpIntentToRevoke = 7`.
+  * §1, §2, §13, §13.8, Motivation, Security Considerations, Informative
+    Rollout Notes: adds the per-role `TIER_2_ANCHOR` survival rule for
+    `CipherRegistry`, aligns delegate terminology with IoTeX's 36 consensus
+    delegates rotating 24 active block producers per epoch (`17..24` active
+    epoch seats, quorum 17), and removes calendar sprint dates from normative
+    Specification rules into non-normative *Informative Rollout Notes*.
 
 * §1, §2, §5, §6, §9.2, §10, §13.8: integrates execution-position
   `CipherRegistry` (`0x670001`) tier enforcement across all five IIP-67 enum
