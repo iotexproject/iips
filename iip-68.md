@@ -6,6 +6,7 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-12-04
+Updated: 2026-12-09
 Requires: 64, 65, 66, 67
 ```
 
@@ -18,30 +19,60 @@ commitment/reveal claim moves the pledged principal into winner escrow until
 the declared lock height. Ordinary staking authority and delayed owner recovery
 cannot override the bounty's lock or unresolved commitments.
 
-BunkerNet uses native chain ID `3` and EVM chain ID `4691`. Canonical Mainnet
-collateral uses native chain ID `1` and EVM chain ID `4689`. Every Mainnet award
-is verified and settled by Mainnet execution. BunkerNet observations may
-motivate research or governance but are never a Mainnet debit authorization.
-Target Mainnet rollout is aligned to **Phase III (Days 56–80 · Feb 2027 —
-Mainnet Live)** alongside IIP-65, supporting fork-approved native predicates
-immediately while composing seamlessly with general `RV64IM` (`0x67000C`)
-schemes upon Mainnet IIP-67 sandbox activation.
+BunkerNet (`nativeChainId = 3`, `evmChainId = 4691`) operates with zero-value
+test units as an open, bridge-free cryptographic proving ground backed by
+external USD/USDC grants. IIP-68 complements BunkerNet by providing the
+**Mainnet (`nativeChainId = 1`, `evmChainId = 4689`) real-collateral native
+staking-bucket bounty layer**, where real IOTX collateral continues earning
+IIP-59 staking rewards and voting in Roll-DPoS while backing live cryptographic
+bounties and contributing genuine real-value IOTX-day exposure. Every Mainnet
+award is verified and settled exclusively by Mainnet execution; BunkerNet
+observations may motivate research or governance but are never a Mainnet debit
+authorization.
+
+At `BountyGuardHeight`, IIP-68 activates modularly on top of **IIP-65 Stage 1
+`BucketGuard`** (`ActionCore` `59–60`, `_bucketGuard = 9`), **IIP-66 Draft 4**,
+and **IIP-67 Draft 5** — without requiring IIP-65 Class A co-custody vaults
+(`ActionCore` `66–75`). It supports fork-approved native predicates immediately
+and composes seamlessly with general `RV64IM` (`0x67000C`) schemes upon Mainnet
+IIP-67 sandbox activation.
 
 ## Motivation and scope
 
-Staking collateral can participate in delegate selection and reward accounting
-while exposing a cryptographic predicate to adversarial testing. This requires
-two independent controls: an owner-authorizing BunkerGuard (IIP-65) and a
-principal-encumbering BountyGuard (this IIP). A proof that wins a bounty is
-evidence about its fixed challenge; it does not authorize arbitrary bucket
-operations.
+BunkerNet (EVM ChainID `4691`) provides a zero-value, bridge-free proving ground
+for adversarial testing of candidate post-quantum schemes, funded via external
+USD/USDC grants so experimental verifiers never put Mainnet balances at risk.
+However, graduating candidate schemes to Mainnet security tiers also benefits
+from economic exposure denominated in real staked Mainnet value. IIP-68 provides
+that **Mainnet (EVM ChainID `4689`) real-collateral native staking-bucket bounty
+layer**: IOTX holders encumber native staking principal `P` against a fixed
+cryptographic challenge while retaining delegate voting weight and IIP-59 reward
+accrual, generating verifiable real-value **IOTX-day exposure** without bridges
+or idle opportunity cost.
 
-This specification adopts the hardened commit–reveal, anti-honeypot self-test,
-`50%` burn / `40%` supplement / `10%` sweeper expired-bond slashing, and
-`RV64IM` (`0x67000C`) invariants of IIP-67, and composes directly with IIP-65
-Draft 6's `7,776,000` consensus-second Co-Custody recovery window,
-`quarantineEpoch` non-cancellation, and `Type 0x05` (`0x64000B`) sponsor
-decoupling. Section 5 defines the normative composition contract.
+Combining staking yield with adversarial bounty backing requires two independent
+controls: an owner-authorizing BunkerGuard (IIP-65 Stage 1 `BucketGuard`,
+`ActionCore` `59–60`, `StakingNamespace` `_bucketGuard = 9`) and a
+principal-encumbering BountyGuard (this IIP, `ActionCore` `76–77`, `iip68`
+namespace). A proof that wins a bounty is evidence about its fixed challenge; it
+does not authorize arbitrary bucket operations. Crucially, IIP-68 depends **only**
+on IIP-65 Stage 1 `BucketGuard` plus IIP-66 and IIP-67 — it does **not** depend
+on IIP-65 Class A co-custody vaults (`ActionCore` `66–75`, `StakingNamespace`
+`10–12`), keeping activation modular even when Class A vaults ship on a separate
+schedule.
+
+This specification harmonizes completely with **IIP-66 Draft 4** (§3.1 Unified
+Cross-IIP 64–68 Allocation Table, §2 per-role anchor survival, and §6.1
+degraded-committee `17 <= activeCount <= 24` epoch snapshots) and **IIP-67 Draft
+5** (hardened commit–reveal, anti-honeypot self-tests, `50%` burn / `40%`
+supplement / `10%` sweeper expired-bond slashing, `VAULT_LOCAL` vs `SCHEME_WIDE`
+break scoping against 1-bucket self-break promotion griefing, per-role surviving
+`TIER_2_ANCHOR` floor with `CriticalAnchorBreakAlert`, and `RV64IM` `0x67000C`
+execution bounds). When IIP-65 Draft 6 Class B delayed recovery is active,
+Section 5 additionally specifies the forward-compatible composition contract for
+its `7,776,000` consensus-second recovery window, `POST_CANCEL_COOLDOWN = 86,400`
+s, `CancelAndRotateOwner`, `quarantineEpoch` non-cancellation, and `Type 0x05`
+(`0x64000B`) sponsor decoupling.
 
 MUST, MUST NOT, SHOULD and MAY are normative requirements. All heights are
 canonical block heights, and recovery timers use monotonic consensus timestamps
@@ -50,23 +81,42 @@ Rau.
 
 ## 1. Activation, parameters and state
 
-`BountyGuardHeight` is a governance-assigned Mainnet fork height targeting
-**Phase III (Days 56–80 · Feb 2027 — Mainnet Live)** alongside IIP-65.
-Activation requires IIP-65 atomic staking snapshots and an available local
-verifier for every admitted scheme. **Phase III supports fork-approved native
-predicates immediately** via an explicitly enumerated native-predicate subset;
-it MUST reject every unavailable scheme. **General `RV64IM` (`0x67000C`)
-schemes compose seamlessly upon Mainnet `IIP-67` sandbox activation** without
-altering the native BountyGuard state machine. IIP-66 authenticated epochs and
-checkpoints are required for the lifecycle authority specified here.
+`BountyGuardHeight` is a governance-assigned Mainnet fork height. Calendar
+rollout targets are non-normative and appear only in the *Informative Rollout
+Notes* section below; they are never consensus rules.
+
+**Modular activation prerequisites.** Activation at `BountyGuardHeight` requires:
+
+1. **IIP-65 Stage 1 `BucketGuard` (slim prerequisite):** `ActionCore` `59`
+   (`bindBucketGuard`) and `60` (`guardedBucketOp`), `StakingNamespace` tag `9`
+   (`_bucketGuard`), atomic staking snapshots, and shared `ReceiptStatus` codes
+   `216–221` (plus `237 = ErrBountyEncumbered`). **IIP-68 does NOT depend on
+   IIP-65 Class A co-custody vaults (`ActionCore` `66–75`, `StakingNamespace`
+   `10–12`) or Class B delayed-recovery extensions (`StakingNamespace` `13`)**;
+   IIP-68 activates cleanly even if Class A vaults ship on a separate schedule.
+2. **IIP-66 Draft 4:** Authenticated active-epoch committee snapshots
+   (`17 <= activeCount <= 24` active block-producing seats rotated from IoTeX's
+   36 consensus delegates) and the §6.1 `IoTeX-IIP66-EpochValidatorSet-v1` /
+   `IoTeX-IIP67-Quarantine-v3` quarantine contract.
+3. **IIP-67 Draft 5:** `CipherRegistry` (`0x670001`), `BountyVaultRegistry`
+   (`0x670002`), per-role surviving `TIER_2_ANCHOR` enforcement, and an
+   available local verifier for every admitted scheme.
+
+At `BountyGuardHeight`, IIP-68 supports fork-approved native predicates
+immediately via an explicitly enumerated native-predicate subset and MUST reject
+every unavailable scheme (`ErrBountySchemeUnavailable`). General `RV64IM`
+(`0x67000C`) schemes compose seamlessly upon Mainnet IIP-67 sandbox activation
+without altering the native BountyGuard state machine.
 
 | Parameter | Value |
 |---|---|
-| Rollout target | Phase III (Days 56–80 · Feb 2027 — Mainnet Live) |
+| `ActionCore.action` tags (IIP-66 §3.1) | `76 = attachBountyGuard`, `77 = guardedBountyClaim` |
+| Dedicated `ReceiptStatus` range (IIP-66 §3.1) | `239–245` (plus shared `218–220` guard codes and `237 = ErrBountyEncumbered`) |
+| Isolated storage namespace | `iip68` prefixes `'B'` (`BountyRecord`), `'C'` (`BountySlot`), `'R'` (reservation); zero overlap with `StakingNamespace` `0..23` |
 | Minimum pledged principal | 10,000 IOTX = 10^22 Rau |
 | Minimum lock duration | 1,036,800 blocks |
-| Co-Custody recovery delay in this profile | 7,776,000 consensus seconds (90 × 86,400 s via `ctx.BlockCtx.BlockTimeStamp`) |
-| Post-cancel recovery initiation cooldown | `POST_CANCEL_COOLDOWN = 86,400` consensus seconds (24 hours; bypassed unconditionally by `TIER_3_QUARANTINED`) |
+| Co-Custody recovery delay (optional IIP-65 Draft 6 profile) | 7,776,000 consensus seconds (90 × 86,400 s via `ctx.BlockCtx.BlockTimeStamp`) |
+| Post-cancel recovery initiation cooldown (optional IIP-65 Draft 6 profile) | `POST_CANCEL_COOLDOWN = 86,400` consensus seconds (24 hours; bypassed unconditionally by `TIER_3_QUARANTINED`) |
 | Base claim bond | 100 IOTX = 10^20 Rau |
 | Expired bond slashing split | 50% irrecoverable burn (`CONSTITUTIONAL_BURN_SINK`) / 40% bounty supplement (`B_supp`) / 10% sweeper |
 | `CONSTITUTIONAL_BURN_SINK` | `0x000000000000000000000000000000000000dEaD` |
@@ -87,32 +137,88 @@ For each bucket, distinguish pledged principal `P` from accrued/compounded
 rewards `R`. A BountyGuard has immutable `(bucketIndex, serial, schemeId,
 codeHash, ABI, parametersHash, mode, challengeData, openedAt, lockUntilBlock)`
 and mutable `(state, supplement, escrow, winner, nextCommitId, slots[16])`.
-States are `OPEN`, `WON`, `PAID`, `CLOSED`. `WON` and `PAID` retain break telemetry.
-A subsequent attachment gets a fresh serial, after CLOSED or PAID only. Historical
-exposure records and scheme break flags MUST survive detach, bucket deletion and
-reattachment. They are not scanned during commitment cleanup.
+States are `OPEN`, `WON`, `PAID`, `CLOSED`. `WON` and `PAID` retain per-bucket
+break telemetry. A subsequent attachment gets a fresh serial, after `CLOSED` or
+`PAID` only. Historical exposure records and scheme-wide break flags
+(`schemeHistoricalBreak`) MUST survive detach, bucket deletion and reattachment.
+They are not scanned during commitment cleanup.
 
-Mainnet CipherRegistry is `0x0000000000000000000000000000000000670001`;
-BountyVaultRegistry is `0x0000000000000000000000000000000000670002`;
-RV64IM is `0x000000000000000000000000000000000067000C`. This proposal reuses the
-registry as a read facade and domain identity; native actions own staking writes.
-A new storage namespace named `iip68` uses keys `B || uint64(bucketIndex)` for
-records, `C || uint64(bucketIndex) || uint8(slot)` for live slots, and
-`R || uint64(bucketIndex)` for reservations. No IIP-65/66 staking tag is reused.
-Register objects with both state backends and snapshot them with native staking.
+Mainnet `CipherRegistry` is `0x0000000000000000000000000000000000670001`;
+`BountyVaultRegistry` is `0x0000000000000000000000000000000000670002`;
+`RV64IM` is `0x000000000000000000000000000000000067000C`. This proposal reuses
+the registry as a read facade and domain identity; native actions own staking
+writes.
 
-## 2. Native actions and canonical encodings
+**Isolated storage namespace (`iip68`).** All IIP-68 native state lives in a
+dedicated storage namespace named `iip68` using three single-byte key prefixes:
 
-The following protobuf definitions are normative candidate schemas. Outer action
-union field numbers require allocation in the activation release; these messages
-do not assign them. Enum zero is invalid. Canonical protobuf requires ascending
-field order, no duplicate or unknown fields, omitted defaults and minimal
-varints, recursively. Addresses are exactly 20 bytes, hashes exactly 32 bytes,
-and Rau amounts exactly 32 unsigned big-endian bytes, including zero. An absent
-optional message differs from an empty present message.
+* `'B' || uint64_be(bucketIndex)` -> `BountyRecord`
+* `'C' || uint64_be(bucketIndex) || uint8(slot)` -> `BountySlot` (`slot ∈ 0..15`)
+* `'R' || uint64_be(bucketIndex)` -> configuration reservation
+
+This namespace has **zero overlap** with `state.StakingNamespace` prefix tags
+`0..23` (`0..8` Core/IIP-59/LSD/EraCoW, `9` IIP-65 Stage 1 `_bucketGuard`,
+`10..13` IIP-65 Draft 6 vaults/V2, and `14..23` IIP-66 candidate/consensus
+records). Register all `iip68` record types with both `stateDB` and `Erigon`
+(`RegisterObjectStorage`), snapshot them atomically with native staking, and
+include their reversible logical-export adapters in IIP-66's `SMT-256`
+`epochStateCommitment`.
+
+## 2. Native actions, cross-IIP allocation binding, and canonical encodings
+
+To guarantee zero protobuf oneof, receipt-status, or storage-prefix collision
+across IIP-59, IIP-65, IIP-66, and IIP-68, IIP-68 binds normatively to the
+**Unified Cross-IIP 64–68 Allocation Table** defined in IIP-66 Draft 4 §3.1:
+
+| Surface | ID / Tag | Symbol / Record | IIP / Source | Notes |
+|---|---|---|---|---|
+| `ActionCore.action` | `56–58` | `setCommissionRate`, `setVoterRewardOptIn`, `setVoterRewardDestination` | `IIP-59` | Deployed |
+| `ActionCore.action` | `59–60` | `bindBucketGuard` (`59`), `guardedBucketOp` (`60`) | `IIP-65` Stage 1 | Slim `BucketGuard` prerequisite for IIP-68 |
+| `ActionCore.action` | `61–65` | `bindCandidateGuard`, `guardedCandidateOp`, `submitEpochCheckpoint`, `emergencyElectionFreeze`, `submitResumeHorizon` | `IIP-66` | Candidate control plane & PQ consensus |
+| `ActionCore.action` | `66–75` | Class A Vault & Class B Recovery (`10` slots) | `IIP-65` Draft 6 | Optional/modular; NOT required to activate IIP-68 |
+| **`ActionCore.action`** | **`76`** | **`attachBountyGuard` (`AttachBountyGuard`)** | **`IIP-68`** | **Normatively bound native action (`RESERVE` / `ATTACH`)** |
+| **`ActionCore.action`** | **`77`** | **`guardedBountyClaim` (`GuardedBountyClaim`)** | **`IIP-68`** | **Normatively bound native action (`COMMIT` / `REVEAL` / `PRUNE` / `RELEASE` / `CLOSE`)** |
+| `ActionCore.action` | `78–79` | Reserved expansion | Cross-IIP `64–68` | Unallocated |
+| `ReceiptStatus` | `200–215` | Core staking statuses | Core staking | Deployed |
+| `ReceiptStatus` | `216–221` | `ErrBucketGuarded` (`216`), `ErrBucketNotGuarded` (`217`), `ErrGuardMismatch` (`218`), `ErrGuardSignature` (`219`), `ErrGuardScope` (`220`), `ErrCandidateMismatch` (`221`) | `IIP-65` | `218–220` shared with `IIP-66` & `IIP-68` |
+| `ReceiptStatus` | `222–224` | `ErrCandidateGuarded` (`222`), `ErrCandidateNotGuarded` (`223`), `ErrDuplicateCandidatePQKey` (`224`) | `IIP-66` | Candidate guard statuses |
+| `ReceiptStatus` | `225–238` | IIP-65 Draft 6 vault/recovery statuses (includes `237 = ErrBountyEncumbered`) | `IIP-65` Draft 6 | `237` shared with `IIP-68` encumbrance checks (§5) |
+| **`ReceiptStatus`** | **`239–245`** | **Dedicated `IIP-68` bounty statuses (table below)** | **`IIP-68`** | **Exact 7-code deterministic allocation** |
+| `StakingNamespace` | `0–8` | Core / `IIP-59` / LSD / EraCoW prefixes | Core / `IIP-59` | Deployed |
+| `StakingNamespace` | `9` | `_bucketGuard` | `IIP-65` Stage 1 | Slim `BucketGuard` prerequisite (`0x09 \|\| uint64_be(bucketIndex)`) |
+| `StakingNamespace` | `10–13` | `_vaultBucket` (`10`), `_vaultGuard` (`11`), `_vaultMeta` (`12`), `_stakingGuardV2` (`13`) | `IIP-65` Draft 6 | Optional/modular; NOT required for IIP-68 |
+| `StakingNamespace` | `14–23` | Candidate guard, certs, checkpoints, committees, freeze, endorser consent | `IIP-66` | `16` retired; zero overlap with `iip68` |
+| **`iip68` namespace** | **`'B'`, `'C'`, `'R'`** | **`BountyRecord`, `BountySlot`, reservation** | **`IIP-68`** | **Isolated namespace; zero overlap with `StakingNamespace` `0..23`** |
+
+**Normative `IIP-68` `ReceiptStatus` Allocation (`239–245`).** All IIP-68 action
+failures map deterministically onto `239–245` (while `BountyAuth` / guard checks
+reuse IIP-65 `218–220` and blocked staking mutations on `OPEN`/`WON` buckets
+return `237 = ErrBountyEncumbered`):
+
+| `ReceiptStatus` | Symbol | Failure condition |
+|---|---|---|
+| `239` | `ErrBountyInvalidState` | Bucket ineligible (unstaked, `P < 10^22` Rau, candidate self-stake or endorsed, `lockUntilBlock < currentHeight + 1,036,800`), serial mismatch, terminal/wrong `BountyRecord` state for operation, or `OPEN`/`WON` attachment already exists. |
+| `240` | `ErrBountyReservationInvalid` | Missing, mismatched, or expired configuration reservation (`'R' \|\| bucketIndex`), unavailable/zero finalized anchor hash, or anchor outside `registeredHeight + 24` / finalized age `1..256` blocks. |
+| `241` | `ErrBountySchemeUnavailable` | `schemeId` zero or `> 65535`, unregistered, unqualified for Mainnet collateral, `TIER_3_QUARANTINED` on new `RESERVE`/`ATTACH`, or missing local verifier/code. |
+| `242` | `ErrBountyCommitRejected` | `COMMIT` at/after `lockUntilBlock`, all 16 live slots occupied after bounded pruning, duplicate live commitment by same claimant, non-32-byte commitment, or bond not equal to exact `10^20 * (k+1)^2` Rau. |
+| `243` | `ErrBountyRevealInvalid` | `REVEAL` outside inclusive `[H+24, H+1440]`, unknown `commitId` or claimant mismatch, commitment digest mismatch, malformed witness framing/bounds, or pinned verifier returned clean rejection. |
+| `244` | `ErrBountyLockNotElapsed` | `RELEASE` or `CLOSE` invoked at `height < lockUntilBlock`, or `CLOSE` invoked while unresolved live commitments remain after bounded pruning. |
+| `245` | `ErrBountyVerifierFailed` | Creation self-test failure, verifier trap / illegal opcode / malformed output, or per-call / per-block aggregate sandbox gas exhaustion. |
+
+The following protobuf definitions are normative. In `ActionCore.action`, field
+`76` MUST be `AttachBountyGuard attachBountyGuard = 76;` and field `77` MUST be
+`GuardedBountyClaim guardedBountyClaim = 77;`. Enum zero is invalid. Canonical
+protobuf requires ascending field order, no duplicate or unknown fields, omitted
+defaults and minimal varints, recursively. Addresses are exactly 20 bytes,
+hashes exactly 32 bytes, and Rau amounts exactly 32 unsigned big-endian bytes,
+including zero. An absent optional message differs from an empty present
+message.
 
 ```protobuf
 syntax = "proto3";
+// Outer ActionCore.action oneof bindings (IIP-66 Draft 4 §3.1):
+//   AttachBountyGuard attachBountyGuard = 76;
+//   GuardedBountyClaim guardedBountyClaim = 77;
 message BountyAuth {
   uint64 generation = 1;
   uint64 nonce = 2;
@@ -228,7 +334,7 @@ Mainnet collateral, including a shadow scheme admitted solely for a bounty.
 This is not admission to account or consensus authorization. Quarantined schemes
 cannot receive new reservations or attachments.
 
-Creation must execute the Draft 3 self-tests locally. For signature mode, let D
+Creation must execute IIP-67's anchored anti-honeypot self-tests locally. For signature mode, let D
 be `uint32(native) || uint64(evm) || registry(20) || uint64(bucket) || uint64(nextSerial)
 || uint16(schemeId) || codeHash(32) || SHA256(configuration) || anchorHash(32)`.
 Test digests are `SHA256("IoTeX-IIP68-SelfTest-A-v1" || D)` and the corresponding
@@ -261,17 +367,38 @@ BunkerNet starts with `00000003 0000000000001253`. Reject out-of-range widths;
 never truncate. This new native transcript uses SHA-256 deliberately and is not
 the IIP-67 EVM commitment encoding. No existing IIP-67 commitment is reinterpreted.
 
-Games are:
+Games and break-evidence scopes (harmonized with IIP-67 Draft 5) are:
 
-* Mode 1: pinned verifier successfully accepts challenge public key, target and
-  proof signature. This is a fixed-target signature game, not a complete adaptive
-  signing-oracle security experiment. A creator may know a winning witness.
-* Mode 2: proof is `uint32(len(a)) || a || uint32(len(b)) || b`, each length 1..4096,
-  no trailing bytes. Require a != b and successful equal pinned hash outputs.
+* **Mode 1 (`MODE_SIG_EUF_CMA`, `VAULT_LOCAL`):** Pinned verifier successfully
+  accepts the bucket's challenge public key (`challengeData`), `target`, and
+  proof signature. This is a fixed-target signature game on a specific bucket's
+  public key, not a complete adaptive signing-oracle security experiment; a
+  creator may know the secret key for their own bucket. Accordingly, a Mode 1
+  break is strictly **`VAULT_LOCAL`**: it settles **ONLY** that encumbered
+  bucket and **MUST NOT** trigger global `schemeId` quarantine
+  (`TIER_3_QUARANTINED`), **MUST NOT** set `schemeHistoricalBreak`, and **MUST
+  NOT** disqualify `schemeId` or unrelated promotion candidates (closing the
+  1-bucket self-break promotion griefing vector).
+* **Mode 2 (`MODE_HASH_COLLISION`, `SCHEME_WIDE`):** Proof is
+  `uint32(len(a)) || a || uint32(len(b)) || b`, each length `1..4096`, no
+  trailing bytes. Require `a != b` and successful equal pinned hash outputs.
   This native canonical framing deliberately differs from the IIP-67 EVM ABI.
-* Mode 3: raw proof length 1..4096, different from retained seed, with successful
-  pinned hash output equal to the stored target. Equality/distinctness is over
-  exact bytes, not text normalization.
+  Because two distinct colliding inputs are objective mathematical evidence
+  against the hash construction itself, Mode 2 is **`SCHEME_WIDE`**: in addition
+  to settling the encumbered bucket, a valid reveal sets
+  `schemeHistoricalBreak = true`, freezes scheme-wide eligible exposure,
+  disqualifies `schemeId` from graduation, and invokes the §6 `SCHEME_WIDE`
+  quarantine transition (subject to the per-role surviving `TIER_2_ANCHOR`
+  floor).
+* **Mode 3 (Bucket-seeded second preimage, `VAULT_LOCAL`):** Raw proof length
+  `1..4096`, different from the bucket's retained creator-supplied seed, with
+  successful pinned hash output equal to the stored target. Equality/distinctness
+  is over exact bytes, not text normalization. Consistent with IIP-67 Draft 5,
+  creator-seeded Mode 3 settles **ONLY** that bucket (`VAULT_LOCAL`) and does
+  not by itself trigger `SCHEME_WIDE` canonical-preimage inference (authentic
+  hash collisions qualify as `SCHEME_WIDE` via Mode 2 / IIP-67
+  `proveHashCollision`, and anchor-derived canonical preimages qualify via
+  IIP-67 `MODE_CANONICAL_PREIMAGE`).
 
 COMMIT requires OPEN and height < L. Scan at most 16 live slots and prune entries
 with `height > H+1440` before computing capacity and bond. An expired bond is
@@ -300,9 +427,22 @@ On success, in one snapshot:
 2. Refund the exact winning bond and every live losing bond to pull credits.
 3. Clear every slot and the live bitmap.
 4. Move P plus supplements to winner escrow; set P and supplement to zero.
-5. Set WON, winner and break telemetry. Remove P's vote contribution using the
-   native staking vote-delta function. Keep owner reward balance R and its normal
-   voting treatment. Invalidate that scheme's graduation eligibility.
+5. Set `WON`, `winner` and per-bucket break telemetry; terminate **this
+   bucket's** exposure interval at `breakHeight`. Remove `P`'s vote contribution
+   using the native staking vote-delta function. Keep owner reward balance `R`
+   and its normal voting treatment.
+6. **Apply break-scope rule (anti-griefing isolation):**
+   * If `mode` is **`VAULT_LOCAL`** (Mode 1 `MODE_SIG_EUF_CMA` or bucket-seeded
+     Mode 3): perform **NO** scheme-wide transition — MUST NOT quarantine
+     `schemeId`, MUST NOT set `schemeHistoricalBreak`, and MUST NOT disqualify
+     `schemeId` or unrelated promotion candidates.
+   * If `mode` is **`SCHEME_WIDE`** (Mode 2 `MODE_HASH_COLLISION`): atomically
+     set `schemeHistoricalBreak = true`, freeze scheme-wide eligible exposure,
+     cancel any pending promotion of `schemeId`, and execute the §6
+     `SCHEME_WIDE` quarantine transition subject to the **per-role surviving
+     `TIER_2_ANCHOR` floor** (emitting `CriticalAnchorBreakAlert` without
+     halting or reverting valid bucket settlement if any covered anchor role
+     would lack an active unbroken surviving `TIER_2_ANCHOR`).
 
 RELEASE requires WON, height >= L and no slots. Anyone may invoke it, but it
 credits only the recorded winner and transitions to PAID exactly once. It does
@@ -351,11 +491,14 @@ protocol state, while the outer transaction retains existing gas/nonce semantics
 BunkerGuard authenticates owner intent. BountyGuard determines whether that
 intent may dispose of pledged principal. Both predicates MUST hold. Valid
 BunkerGuard signatures, quarantine, owner recovery and administrative paths
-cannot cancel an OPEN or WON BountyGuard.
+cannot cancel an `OPEN` or `WON` BountyGuard. These base encumbrance rules
+activate immediately against **IIP-65 Stage 1 `BucketGuard`** (`ActionCore`
+`59–60`, `_bucketGuard = 9`) and reject blocked staking mutations with
+`ErrBountyEncumbered` (`237`).
 
 | Operation | While OPEN or WON |
 |---|---|
-| UNSTAKE, WITHDRAW, TRANSFER, `CancelAndTransfer`, clear guard, migration, split/merge | Reject |
+| UNSTAKE, WITHDRAW, TRANSFER, `CancelAndTransfer`, clear guard, migration, split/merge | Reject (`ErrBountyEncumbered`, `237`) |
 | Candidate activation or endorsement | Reject structurally, as in IIP-65 |
 | CHANGE_CANDIDATE | Allow only under existing owner/guard authority; preserve amounts and bounty |
 | RESTAKE | Allow only while staked and without reducing existing maturity; preserve bounty |
@@ -370,8 +513,12 @@ to the exact bucket, serial and verified claim, and cannot be a generic bypass
 flag. The reward split must apply to auto-compounding and candidate aggregate
 vote deltas, not merely to the public query facade.
 
-For the Co-Custody recovery composition profile with IIP-65 Draft 6 (and
-IIP-64 `Type 0x05` / `0x64000B` sponsor decoupling):
+**Optional Co-Custody / Class B recovery composition profile (IIP-65 Draft 6).**
+The remainder of this section applies if and when IIP-65 Draft 6 Class B delayed
+recovery (and IIP-64 `Type 0x05` / `0x64000B` sponsor decoupling) is active on
+Mainnet; it is **not** a prerequisite for activating IIP-68 on IIP-65 Stage 1
+`BucketGuard`, and IIP-65 Class A co-custody vaults (`ActionCore` `66–75`) are
+never required for IIP-68:
 
 INITIATE MUST snapshot request ID, owner, generation, authorization-guard scheme
 and its `quarantineEpoch`; set `startedAt` to the consensus block timestamp and
@@ -394,7 +541,7 @@ indirectly cancelling or delaying recovery. Quarantine of the bounty challenge
 scheme alone does not quarantine the authorization guard.
 
 At `timestamp >= expiresAt`, cancellation MUST fail. Recovery MUST satisfy the
-owning TK-02 finalization predicate and MUST NOT bypass BountyGuard encumbrance:
+owning IIP-65 recovery finalization predicate and MUST NOT bypass BountyGuard encumbrance:
 an OPEN bounty can close only at `height >= L` after bounded pruning leaves no
 live commitments; a WON bounty cannot be recovery-closed and requires RELEASE to
 PAID at or after L. Recovery MUST preserve winner escrow, ordinary maturity and
@@ -440,44 +587,122 @@ quarantine of the challenge scheme alone is not permission to disable a healthy
 BunkerGuard or accelerate recovery. Last-anchor availability globally does not
 prove any particular owner possesses its recovery key.
 
-## 6. Lifecycle, quarantine and exposure
+## 6. Lifecycle, quarantine, per-role anchor floor, and exposure
 
-Scheme identity is immutable across TIER_0_SHADOW, TIER_1_COMBINER,
-TIER_2_ACTIVE / TIER_2_ANCHOR and terminal TIER_3_QUARANTINED. A different verifier
-requires a new ID and a fresh attachment. Existing bounties MUST keep their
-pinned verifier executable as evidence, including new commits before L and
-reveals after quarantine; tier checks govern new exposure, not old entitlements.
-Code availability persists until all references and historical replay needs end.
+Scheme identity is immutable across `TIER_0_SHADOW`, `TIER_1_COMBINER`,
+`TIER_2_ACTIVE` / `TIER_2_ANCHOR` and terminal `TIER_3_QUARANTINED`. A different
+verifier requires a new ID and a fresh attachment. Existing bounties MUST keep
+their pinned verifier executable as evidence, including new commits before `L`
+and reveals after quarantine; tier checks govern new exposure, not old
+entitlements. Code availability persists until all references and historical
+replay needs end.
 
-Install the authenticated active-epoch committee snapshot before transactions.
-Emergency quarantine requires 17 through 24 distinct active IIP-66 epoch block-producing (rotated from 36 consensus)
-sub-root signatures, not cold candidate management keys or an unauthenticated
-list of names. Verify the pure external SLH-DSA signature with context
-`IoTeX-IIP68-Quarantine-v1` over the following SHA-256 digest:
+**Break-scope isolation (`VAULT_LOCAL` vs `SCHEME_WIDE`).**
 
+* **`VAULT_LOCAL` breaks** (bucket-specific `MODE_SIG_EUF_CMA` signature breaks
+  on a BountyGuard bucket's target public key, and creator-seeded Mode 3) settle
+  **ONLY** that encumbered bucket (§4). They **MUST NOT** trigger global
+  `schemeId` quarantine (`TIER_3_QUARANTINED`), **MUST NOT** set
+  `schemeHistoricalBreak`, and **MUST NOT** disqualify `schemeId` or unrelated
+  promotion candidates. This eliminates 1-bucket self-break promotion griefing.
+* **`SCHEME_WIDE` quarantine transitions** occur **ONLY** via:
+  1. **Objective mathematical `SCHEME_WIDE` evidence:** canonical hash collision
+     (Mode 2 `MODE_HASH_COLLISION` or IIP-67 `proveHashCollision`), canonical
+     anchor-derived preimage (IIP-67 `MODE_CANONICAL_PREIMAGE`), or **`>= 8`
+     distinct delegate cohort canary breaks** (IIP-67 `revealCanaryBreak`); OR
+  2. **Emergency advisory quarantine** authorized by **`17..24`** distinct
+     active epoch delegates over IIP-66 Draft 4 §6.1's authenticated committee
+     snapshot.
+
+**Authenticated degraded-committee snapshot (`17 <= activeCount <= 24`) and
+IIP-66 §6.1 quarantine binding.** IoTeX Roll-DPoS elects **36 consensus
+delegates**, rotating up to **24 active block-producing seats** per epoch with a
+fixed BFT quorum of **17**. Before each epoch's first transaction, install
+IIP-66 Draft 4 §6.1's authenticated epoch-start committee snapshot committing to
+`validatorSetHash` (`IoTeX-IIP66-EpochValidatorSet-v1`) with
+**`17 <= activeCount <= 24`** active unrevoked PQ-authorized seats (tolerating
+degraded committees without ever shrinking quorum below 17). Emergency advisory
+quarantine consumes the shared `CipherRegistry` (`0x670001`) contract and
+verifies IIP-66 §6.1's nine-field `IoTeX-IIP67-Quarantine-v3` SHA-256 digest:
+
+```text
+D = SHA256("IoTeX-IIP67-Quarantine-v3"
+    || uint64_be(evmChainId) || bytes20(CIPHER_REGISTRY_ADDR)
+    || uint16_be(schemeId) || bytes32(codeHash)
+    || uint64_be(epoch) || bytes32(validatorSetHash)
+    || uint64_be(quarantineNonce) || uint64_be(deadlineBlock)
+    || bytes32(reasonHash))
 ```
-SHA256("IoTeX-IIP68-Quarantine-v1" || uint32(native) || uint64(evm)
- || cipherRegistry(20) || uint16(schemeId) || codeHash(32)
- || uint64(epoch) || committeeRoot(32) || uint64(quarantineNonce)
- || uint64(deadline) || reasonHash(32))
-```
 
-Use IIP-66's canonical committee root and authenticated snapshot keys; verify
-current epoch, deadline and nonce before any mutation. Reject duplicates,
-outside identities, stale epochs even when the same delegates are reelected,
-and repeated quarantines. Increment nonce on success. At least one currently
-usable conservative TIER_2_ANCHOR must remain after each transition; a scheduled
-future anchor does not count. Surviving-anchor rotation is one-way as specified
-by IIP-67; a companion cannot remove the anchor.
+At and after `QConDualHeight` (IIP-66 Stage B+), advisory quarantine requires at
+least **17** distinct active members of the `17 <= activeCount <= 24` snapshot
+signing `D` with pure FIPS 205 `SLH-DSA-SHA2-192s` (`0x0012`) using their
+snapshot-pinned `consensusSubRootPK` (or an explicitly enrolled dedicated
+`quarantineAuthKey`) and the exact 22-byte ASCII context
+`IoTeX-PQ-Quarantine-v1` (rejecting cold-root substitutions, XMSS leaf
+signatures, and transitional `0x0000` keys). Strictly before `QConDualHeight`,
+the snapshot uses IIP-66 §6.1's transitional `0x0000` EIP-191 profile, which is
+retired without fallback at `QConDualHeight`. Verify current `epoch`,
+`validatorSetHash`, `deadlineBlock`, and per-scheme `quarantineNonce` before any
+mutation; reject duplicates, nonmembers, currently revoked or quarantined keys,
+stale epochs even when the same delegates are reelected, and repeated
+quarantines. Increment `quarantineNonce` atomically on success.
 
-Eligible exposure is the union, per immutable scheme, of qualified half-open
-intervals `[openedAt, min(currentHeight,L,breakHeight,quarantineHeight)]`.
-Overlaps count once; deposits create no new interval; a recorded break makes the
-scheme ineligible for graduation. Maintain persistent interval-union summaries
-and break flags, including after bucket deletion. New tiers require audit and
-governance as well as IIP-67's 6,220,800-block minimum canary exposure. Mainnet
-soak and authorization-consumer admission remain separate governance decisions.
-Elapsed unbroken time is not a cryptographic soundness proof.
+**Per-role surviving `TIER_2_ANCHOR` floor.** Every `SCHEME_WIDE` quarantine
+transition MUST enforce the surviving `TIER_2_ANCHOR` floor **independently
+across each covered IIP-66 anchor role** (harmonized with IIP-66 Draft 4 §2 and
+IIP-67 Draft 5):
+
+1. **`ConsensusVote`** (`ROLE_CONSENSUS_VOTE`, initially `0x0030`
+   `XMSS-SHA2_16_192`): requires an active, unbroken surviving `TIER_2_ANCHOR`
+   (e.g., `0x0032` `XMSS-SHAKE256_16_192`) with at least `17` distinct active
+   members of the current `17..24` epoch committee holding valid backup
+   `SubtreeCert`s under that surviving anchor.
+2. **`SubRootAndCheckpoint`** (`ROLE_SUBROOT_CHECKPOINT_P2P`, initially `0x0012`
+   `SLH-DSA-SHA2-192s`): requires an active, unbroken surviving `TIER_2_ANCHOR`
+   (e.g., `0x0022` `SLH-DSA-SHAKE-192s`) with at least `17` distinct active
+   members of the current `17..24` epoch committee holding pre-authorized backup
+   online keys for that role.
+3. **`ColdRoot`** (`ROLE_COLD_ROOT`, initially `0x0012` `SLH-DSA-SHA2-192s`):
+   requires at least one active, unbroken surviving `TIER_2_ANCHOR` authorized
+   for cold-root custody operations.
+
+A scheduled future anchor does not count.
+
+* **Advisory quarantine:** MUST reject the transition if quarantining `schemeId`
+  would leave any covered anchor role (`ConsensusVote`, `SubRootAndCheckpoint`,
+  or `ColdRoot`) without an active unbroken surviving `TIER_2_ANCHOR`.
+* **Objective mathematical `SCHEME_WIDE` break evidence** (canonical hash
+  collision, canonical preimage, or `>= 8` cohort canary breaks): if
+  quarantining `schemeId` would leave any covered anchor role (`ConsensusVote`,
+  `SubRootAndCheckpoint`, or `ColdRoot`) without an active unbroken surviving
+  `TIER_2_ANCHOR`, execution **MUST NOT halt the chain** and **MUST NOT revert**
+  valid break evidence, bucket escrow settlement, or `schemeHistoricalBreak =
+  true`. Instead, retain `schemeId`'s active tier for liveness, cancel any
+  pending promotion of `schemeId`, freeze eligible exposure, and emit
+  **`CriticalAnchorBreakAlert`** (identifying `schemeId`, affected anchor
+  role(s), evidence identity, and block height).
+
+Surviving-anchor rotation is one-way as specified by IIP-67; a companion
+(`TIER_1_COMBINER`) can never remove its anchor.
+
+**Eligible real-value IOTX-day exposure.** Each qualified Mainnet BountyGuard
+bucket contributes genuine real-value **IOTX-day exposure** over its half-open
+interval `[openedAt, min(currentHeight, L, bucketBreakHeight, schemeBreakHeight,
+quarantineHeight)]`. For scheme-wide canary duration, overlapping bucket
+intervals count once; deposits increase pledged principal `P` (accruing
+principal-weighted IOTX-days) without creating a new clock interval. A
+`VAULT_LOCAL` break terminates ONLY that bucket's own interval at
+`bucketBreakHeight` and does **not** set `schemeHistoricalBreak` or invalidate
+unbroken buckets or graduation eligibility for `schemeId`. Only a `SCHEME_WIDE`
+break sets `schemeHistoricalBreak = true`, freezes all scheme-wide eligible
+exposure at `schemeBreakHeight`, and permanently disqualifies `schemeId` from
+graduation. Maintain persistent interval-union summaries and
+`schemeHistoricalBreak` flags across detach and bucket deletion. New tiers
+require audit and governance as well as IIP-67's `6,220,800`-block minimum
+canary exposure. Mainnet soak and authorization-consumer admission remain
+separate governance decisions. Elapsed unbroken time is not a cryptographic
+soundness proof.
 
 ## 7. Native integration and read interfaces
 
@@ -556,13 +781,18 @@ interface IIIP68BountyBuckets {
 }
 ```
 
-Emit native/EVM-compatible logs for Reserved, Attached, Committed, Pruned
+Emit native/EVM-compatible logs for `Reserved`, `Attached`, `Committed`, `Pruned`
 (including `supplementDelta`, `burnedAmount` to `CONSTITUTIONAL_BURN_SINK`, and
-`sweeperReward`), AwardEscrowed, AwardReleased and Closed with bucket, serial,
-scheme and relevant claimant/amount/height. Events are observability;
-authenticated state is authority. Credits use a beneficiary-authenticated
-withdrawal route or direct native credit; a caller never supplies a replacement
-beneficiary to RELEASE.
+`sweeperReward`), `AwardEscrowed`, `AwardReleased`, and `Closed` with bucket,
+serial, scheme and relevant claimant/amount/height. When a `SCHEME_WIDE` break
+targets a scheme whose quarantine would violate the per-role surviving
+`TIER_2_ANCHOR` floor across `ConsensusVote`, `SubRootAndCheckpoint`, or
+`ColdRoot`, emit `CriticalAnchorBreakAlert` (with `schemeId`, affected role(s),
+evidence identity, and block height) without halting execution; a `VAULT_LOCAL`
+break emits only bucket-scoped `AwardEscrowed` and no scheme-level quarantine
+event. Events are observability; authenticated state is authority. Credits use a
+beneficiary-authenticated withdrawal route or direct native credit; a caller
+never supplies a replacement beneficiary to RELEASE.
 
 ## 8. Resource bounds and deterministic execution
 
@@ -584,19 +814,19 @@ reservation <=128 bytes. Code is shared by immutable scheme ID, not duplicated
 per bucket. Historical telemetry grows with attachments and belongs in indexed
 history/interval summaries, not the bounded live cleanup array.
 
-RV64IM adopts the Draft 3 schedule: 2,500 invocation gas plus full 4 MiB memory
+RV64IM adopts IIP-67's deterministic gas schedule: 2,500 invocation gas plus full 4 MiB memory
 initialization at one gas per 32 bytes, plus ceil((code+frame)/32) copy gas;
 ordinary attempted instructions cost 1, loads/stores 2, DIV/REM families 8.
 Use fresh zeroed memory, read-only executable code, read-only framed input,
 non-executable writable data, aligned accesses and deterministic integer semantics.
-Trap, illegal opcode, malformed output or exhaustion fails closed. Native
+Trap, illegal opcode, malformed output or exhaustion fails closed (`ErrBountyVerifierFailed`, `245`). Native
 acceleration of a module must reproduce sandbox gas and results exactly.
 
 Reserve each call's cap from the aggregate block sandbox meter and refund unused
 gas. Creation's four signature calls or three hash calls count separately and
 can fail if they do not fit the remaining aggregate budget. No host timeout is a
 consensus rule. Before activation, benchmark the complete handler on supported
-ARM64 and AMD64 profiles and fit the Draft 3 one-second aggregate sandbox budget;
+ARM64 and AMD64 profiles and fit IIP-67's one-second aggregate sandbox budget;
 otherwise reduce versioned limits before activation. These proposed prices are
 bounds for this candidate, not measured production calibration.
 
@@ -636,8 +866,13 @@ raw second-preimage `6261` succeeds and identical `6162` rejects.
 | `CancelAndRotateOwner` while `OPEN` or `WON` | succeed; clear pending, rotate owner, set `86,400`s cooldown, preserve P/R/E/L |
 | Non-quarantine `INITIATE` before / at `86,400`s cooldown (`TIER_3_QUARANTINED` anytime) | reject / accept (quarantine bypasses cooldown with `irrevocable=true`) |
 | 17 old-epoch signatures, same identities reelected | reject |
-| Quarantine challenge after attachment | existing proof accepted; new attachment rejected |
-| Substitute either network ID | commitment mismatch or local target verification failure |
+| `VAULT_LOCAL` Mode 1 (`MODE_SIG_EUF_CMA`) bucket break | settle ONLY that bucket into escrow until `L`; MUST NOT quarantine `schemeId`, set `schemeHistoricalBreak`, or disqualify unrelated promotion candidates |
+| `SCHEME_WIDE` break (Mode 2 collision / canonical preimage / `>= 8` cohort canaries) with surviving per-role `TIER_2_ANCHOR` | settle bucket/evidence, set `schemeHistoricalBreak = true`, cancel pending promotion, transition `schemeId` to `TIER_3_QUARANTINED` |
+| `SCHEME_WIDE` break when any covered anchor role (`ConsensusVote`, `SubRootAndCheckpoint`, `ColdRoot`) lacks an active unbroken surviving `TIER_2_ANCHOR` | settle bucket/evidence, set `schemeHistoricalBreak = true`, cancel pending promotion, retain tier for liveness, emit `CriticalAnchorBreakAlert` without halting |
+| Advisory quarantine with degraded committee (`17 <= activeCount <= 24`, rotated from 36 consensus delegates) | accept `>= 17` distinct active signatures over `IoTeX-IIP67-Quarantine-v3`; reject if any covered role lacks a surviving `TIER_2_ANCHOR` |
+| Quarantine challenge after attachment | existing proof accepted; new attachment rejected (`ErrBountySchemeUnavailable`, `241`) |
+| Blocked staking op (`UNSTAKE`/`TRANSFER`/`WITHDRAW`) while `OPEN` or `WON` | reject atomically (`ErrBountyEncumbered`, `237`) |
+| Substitute either network ID | commitment mismatch (`ErrBountyRevealInvalid`, `243`) or local target verification failure |
 
 ## 10. Security considerations and executable scope
 
@@ -681,13 +916,35 @@ Run the sibling test suite with `PYTHONDONTWRITEBYTECODE=1 python3 -B` and with
 optimization and contains no external package dependency. The suite demonstrates
 finite state-machine properties; it is not a cryptographic security proof.
 
+## Informative Rollout Notes
+
+*(Non-normative deployment guidance; rollout sequencing does not alter consensus
+rules or fork-height prerequisites in §1.)*
+
+BunkerNet (EVM ChainID `4691`) operates first as a zero-value, bridge-free
+proving ground incentivized by external USD/USDC grants. Once IIP-65 Stage 1
+`BucketGuard` (`ActionCore` `59–60`, `_bucketGuard = 9`), IIP-66 Draft 4
+authenticated epoch snapshots (`17 <= activeCount <= 24`), and IIP-67 Draft 5
+`CipherRegistry` / local verifiers pass their activation gates on Mainnet (EVM
+ChainID `4689`), governance may schedule `BountyGuardHeight` to enable
+real-collateral Mainnet staking-bucket bounties with fork-approved native
+predicates immediately and general `RV64IM` (`0x67000C`) predicates upon Mainnet
+IIP-67 sandbox activation. Because IIP-68 depends only on IIP-65 Stage 1
+`BucketGuard` (and not on IIP-65 Class A co-custody vaults `ActionCore`
+`66–75`), `BountyGuardHeight` may activate independently of the Class A vault
+rollout schedule.
+
 ## Backwards compatibility and copyright
 
-Before activation, new action types and read selectors are unavailable. Existing
+Before `BountyGuardHeight`, `ActionCore` tags `76–77`, `ReceiptStatus` codes
+`239–245`, and `IIIP68BountyBuckets` read selectors are unavailable. Existing
 buckets are unchanged until explicit attachment. Old IIP-65 envelopes and old
 IIP-67 EVM transcripts retain their historical interpretation. No existing
-scheme ID, commitment, lock or registry entry is silently migrated. Namespace,
-action-union allocation, Co-Custody integration and resource calibration are
-activation release gates, not permission for clients to choose divergent rules.
+scheme ID, commitment, lock or registry entry is silently migrated. The `iip68`
+namespace (`'B'`, `'C'`, `'R'`), `ActionCore` oneof tags (`76 = attachBountyGuard`,
+`77 = guardedBountyClaim`), and `ReceiptStatus` codes (`239–245`) are
+normatively bound to IIP-66 Draft 4 §3.1's Unified Cross-IIP 64–68 Allocation
+Table; resource calibration on target AMD64/ARM64 profiles remains an activation
+release gate, not permission for clients to choose divergent rules.
 
 Copyright and related rights waived via CC0.
