@@ -9,7 +9,7 @@ Category: Core
 Created: 2026-12-03
 Updated: 2026-12-11
 Requires: 52, 59, 61
-Stage-Prerequisites: Stage A (QConGuardHeight, §§2-3): 52, 59, 61 plus IIP-64 algorithm ID constants and IIP-65 §4/§6 encoding & shared ReceiptStatus codes (zero runtime dependency on 0x640001, 0x64000B, or 0x670001); Stage B (QConDualHeight, §§4-9): Stage A plus IIP-67 §5.3 epoch-start snapshot contract (standalone ParamsV1 {0x0012, 0x0030} anchors when 0x670001 is not yet deployed); Stage C (QConPureHeight, §§1-10): Stage B plus live IIP-67 CipherRegistry (0x670001) and IIP-64 §6.2 emergency-hold compatibility
+Stage-Prerequisites: Stage A (QConGuardHeight, §§2-3): 52, 59, 61 plus IIP-64 algorithm ID constants and IIP-65 §4/§6 encoding & shared ReceiptStatus codes (zero runtime dependency on 0x640001, 0x64000B, or 0x670001); Stage B (QConDualHeight, §§4-9): Stage A plus IIP-67 §5.3 epoch-start snapshot contract (standalone ParamsV1 {0x0012, 0x0030} anchors when 0x670001 is not yet deployed); Stage C (QConPureHeight, §§1-10): Stage B plus live IIP-67 CipherRegistry (0x670001), IIP-64 §6.2 emergency-hold compatibility, and MIN_GUARDED_VOTE_BPS (>= 6700 bps) guarded top-36 voting power
 ```
 
 ## Simple Summary
@@ -54,22 +54,28 @@ mainnet path never introduces BLS12-381 consensus signatures.
 
 The IoTeX 3.0 End-to-End Post-Quantum Roadmap's cold custody, dedicated consensus
 authority, ephemeral signing, checkpoint, and hybrid transport architecture is
-preserved. Draft 4 and Draft 5 harden the specification by eliminating
+preserved. Draft 4 through Draft 6 harden the specification by eliminating
 non-deterministic footer and local-cursor consensus validity dependencies,
-authorizing `PUBLISH_SUBTREE_CERT` (`op = 7`) by the certificate's own issuer
-signature without cold-root involvement, splitting `rootGeneration` from
+restricting the 2-unregistered-inline-cert cap strictly to gossip/cache admission
+policy while tracking `highestSubtreeSeq` on-chain, authorizing
+`PUBLISH_SUBTREE_CERT` (`op = 7`) by the certificate's own issuer signature
+(including pre-published standby certificates signed by `backupSubRoot`/`backupRoot`)
+without cold-root involvement, splitting `rootGeneration` from
 `subRootGeneration`, adding pre-authorized backup-anchor machinery (`SET_BACKUP_KEYS`
-`op = 11` with `H + 1` post-quarantine cutover), bounding QCon readiness within a
-vote-ranked top `36 + K` window, separating candidate-owned from third-party
-endorsed self-stake rules, hardening `EmergencyElectionFreeze` (with `freezeNonce`,
-extension invariants, cold-root cumulative cap, immutable `firstBoundHeight`, and
-`LiftElectionFreeze`), enforcing `>= 8` intact-journal lock re-proposal on
-`ResumeHorizonCertificate` plus rolled-back journal fencing, aligning 24-slot
-`validatorSetHash` and persisted `H_e` `SMT-256` roots, binding delegated PQ
-transport keys in `PEER_CERT` (`-v2`) with initiator DoS/PSK hardening, defining
-Stage C unsigned deterministic system actions and `SlashableDoubleMintProof`, and
-publishing exact XMSS compression and benchmark gates. This specification does
-not claim that full Draft 5 changes are already deployed on mainnet.
+`op = 11` with `H_q + 1` post-quarantine cutover across consensus, checkpoints,
+and `validatorSetHash`), bounding QCon readiness within a vote-ranked top
+`36 + K` window plus a Stage C `MIN_GUARDED_VOTE_BPS` guarded voting-power gate,
+separating candidate-owned from third-party endorsed self-stake rules, hardening
+`EmergencyElectionFreeze` (with `freezeNonce`, extension invariants,
+cross-episode `FREEZE_COOLDOWN` cumulative cold-root cap, normative
+`PollSnapshotHeight(e)`, immutable `firstBoundHeight`, and `LiftElectionFreeze`),
+enforcing `>= 8` intact-journal lock re-proposal on `ResumeHorizonCertificate`
+plus rolled-back journal fencing, aligning 24-slot `validatorSetHash` and
+persisted `H_e` `SMT-256` roots, binding delegated PQ transport keys in
+`PEER_CERT` (`-v2`) with initiator DoS/PSK hardening, defining Stage C unsigned
+deterministic system actions and `SlashableDoubleMintProof`, and publishing exact
+XMSS compression and benchmark gates. This specification does not claim that full
+Draft 6 changes are already deployed on mainnet.
 
 ## Motivation
 
@@ -108,8 +114,8 @@ section below and are not consensus rules.
 | Stage | Rules and exact per-stage cross-IIP prerequisites |
 |---|---|
 | A: `QConGuardHeight` | Enable candidate guards, guarded operations (`ops 1–11`, including issuer-authorized `PUBLISH_SUBTREE_CERT` `op = 7`, `OpReleaseSelfStake` `op = 10`, and `SET_BACKUP_KEYS` `op = 11`), subtree certificate registration, and the shared mutation layer. Classical consensus remains unchanged. **Prerequisites:** `IIP-64` algorithm IDs (`0x0012`, `0x0022`, `0x0030`, `0x0032`); `IIP-65` canonical protobuf/ABI rules (§4), shared `ReceiptStatus` codes (`216–221`), protocol-address exclusion set (§6), and `BucketGuard` checks for third-party endorsed buckets (§3.2). Zero runtime dependency on `0x640001`, `0x64000B`, or `IIP-67` `CipherRegistry` (`0x670001`) at Stage A unless already active on-chain. |
-| B: `QConDualHeight` | Require strict `ECDSA ∧ XMSS` (**AND** logic, never `OR` or single-leg fallback) for headers, proposals, and votes. Enable deterministic `SubmitEpochCheckpoint` (`ActionCore = 63`), incremental `SMT-256` state commitments, `EmergencyElectionFreeze` (`ActionCore = 64`), `LiftElectionFreeze` (`ActionCore = 78`), `SubmitResumeHorizon` (`ActionCore = 65`), and `/iotex-pqtls/1.0.0` transport. Filter for QCon-ready candidates strictly within the vote-ranked top `NumCandidateDelegates + K` (`K <= 12`, e.g., top `48` under `ParamsV1`) in `Proposers` / `Delegates` (requiring active guard, non-empty PoP-verified `consensusSubRootPK`, and usable cert/anchor) in addition to existing `IIP-61` eligibility. **Prerequisites:** All Stage A prerequisites, plus `IIP-67` §5.3 epoch-start snapshot contract (installing `IoTeX-IIP66-EpochValidatorSet-v1` with `0x0012` at and after `QConDualHeight` and consulting `CipherRegistry` `0x670001` historical parent-state tiers wherever `IIP-67` is deployed; if `IIP-67` is not yet deployed at `QConDualHeight`, `ParamsV1` enforces active anchors `{0x0012, 0x0030}` directly until `CipherRegistry` activates). |
-| C: `QConPureHeight` | Require PQ headers, votes, and proposals exclusively; reject classical header/vote/proposal fields; switch deterministic system actions (`GrantReward`, `PutPollResult`, `ScheduleCandidateDeactivation`) to unsigned canonical envelopes resolved via `EpochCommitteeRecord` (§5.1). Retire `Candidate.BLSPubKey` registration and `EnforceBLSPoP` requirements; retain all existing proto/state fields and historical validation. Require new `CandidateRegister` to atomically bind a guard (§3.2). **Prerequisites:** All Stage B prerequisites, plus live `IIP-67` `CipherRegistry` (`0x670001`) for forkless `H + 1` backup-anchor quarantine/rotation (`0x0022`/`0x0032` via `SET_BACKUP_KEYS`, §2/§3.3), and `IIP-64 §6.2` emergency coordination compatibility (`EmergencyElectionFreeze` bridges post-break epochs until `IIP-64 §6.2` account holds activate). |
+| B: `QConDualHeight` | Require strict `ECDSA ∧ XMSS` (**AND** logic, never `OR` or single-leg fallback) for headers, proposals, and votes. Enable deterministic `SubmitEpochCheckpoint` (`ActionCore = 63`), incremental `SMT-256` state commitments, `EmergencyElectionFreeze` (`ActionCore = 64`), `LiftElectionFreeze` (`ActionCore = 78`), `SubmitResumeHorizon` (`ActionCore = 65`), and `/iotex-pqtls/1.0.0` transport. Filter for QCon-ready candidates strictly within the vote-ranked top `NumCandidateDelegates + K` (`K <= 12`, e.g., top `48` under `ParamsV1`) in `Proposers` / `Delegates` (requiring active guard, non-empty PoP-verified `consensusSubRootPK`, and usable cert/anchor) in addition to existing `IIP-61` eligibility. **Prerequisites:** All Stage A prerequisites, plus `IIP-67` §5.3 epoch-start snapshot contract (installing `IoTeX-IIP66-EpochValidatorSet-v1` using each active slot's `effectiveSubRoot` and its `quarantineAuthAlgId` — any active `TIER_2_ANCHOR` with `anchorRoles & 0x02`, initially `0x0012` — at and after `QConDualHeight` and consulting `CipherRegistry` `0x670001` historical parent-state tiers wherever `IIP-67` is deployed; if `IIP-67` is not yet deployed at `QConDualHeight`, `ParamsV1` enforces active anchors `{0x0012, 0x0030}` directly until `CipherRegistry` activates). |
+| C: `QConPureHeight` | Require PQ headers, votes, and proposals exclusively; reject classical header/vote/proposal fields; switch deterministic system actions (`GrantReward`, `PutPollResult`, `ScheduleCandidateDeactivation`) to unsigned canonical envelopes resolved via `EpochCommitteeRecord` (§5.1). Retire `Candidate.BLSPubKey` registration and `EnforceBLSPoP` requirements; retain all existing proto/state fields and historical validation. Require new `CandidateRegister` to atomically bind a guard (§3.2). **Prerequisites:** All Stage B prerequisites, plus live `IIP-67` `CipherRegistry` (`0x670001`) enabling deterministic `H_q + 1` backup-anchor cutover (`0x0022`/`0x0032` via `SET_BACKUP_KEYS` and standby `op = 7` certificates, §2/§3.3) once a hard fork or future constitutional anchor-quarantine mechanism activates (under `ParamsV1`, `TIER_2_ANCHOR` quarantine occurs via **hard fork**; delegate canaries do not apply to `TIER_2_ANCHOR`), `IIP-64 §6.2` emergency coordination compatibility (`EmergencyElectionFreeze` bridges post-break epochs until `IIP-64 §6.2` account holds activate), AND the normative guarded voting-power readiness gate **`MIN_GUARDED_VOTE_BPS` (`>= 6700` bps of active top-36 consensus-delegate vote weight in `IIP-65` guarded buckets, measured at `H_sched`)**. |
 
 **Bounded rank-window readiness filter, activation readiness, and deterministic postponement.**
 On IoTeX mainnet, Roll-DPoS elects **36 consensus delegates** (`NumCandidateDelegates = 36`),
@@ -141,13 +147,24 @@ floor:
 At each Dual/Pure activation boundary `H_sched`, the parent-state top
 `NumCandidateDelegates + K` rank window MUST yield at least 24 distinct rotated
 QCon-ready active epoch seats so that all 24 active epoch block-producing seats
-are populated. Quorum remains fixed at 17; filtering MUST NOT shrink its
+are populated. In addition, at a **Stage C (`QConPureHeight`)** activation
+boundary `H_sched`, parent-state guarded voting power across the active top-36
+(`NumCandidateDelegates`) consensus delegates MUST satisfy the normative
+guarded voting-power readiness gate:
+`guardedTop36VoteWeight * 10000 >= totalTop36VoteWeight * MIN_GUARDED_VOTE_BPS`
+(**`MIN_GUARDED_VOTE_BPS = 6700`**, i.e., `>= 67.00%` of active top-36 vote
+weight held in active `IIP-65` guarded buckets — Class B `_bucketGuard` / Class
+A `_vaultGuard` — or candidate-protected self-stake buckets, measured
+deterministically in parent state at `H_sched`, with `totalTop36VoteWeight > 0`).
+Quorum remains fixed at 17; filtering MUST NOT shrink its
 denominator below 17. If fewer than 24 ready active epoch seats exist within the
 top `NumCandidateDelegates + K` window at `H_sched` (including if a candidate
-revokes, enters `IIP-61` exit, or is quarantined right before the boundary),
+revokes, enters `IIP-61` exit, or is quarantined right before the boundary) —
+or, for Stage C, if guarded top-36 voting power is below `MIN_GUARDED_VOTE_BPS` —
 **activation MUST deterministically postpone to the next epoch boundary
 `H_sched + m * EpochLength` at which at least 24 ready seats exist within the
-top `NumCandidateDelegates + K` window** in the parent poll snapshot; the chain
+top `NumCandidateDelegates + K` window (and, for Stage C, guarded top-36 voting
+power meets `MIN_GUARDED_VOTE_BPS`)** in the parent poll snapshot; the chain
 continues cleanly in the prior stage until then and MUST NEVER silently fall back
 to unguarded delegates or promote candidates outside the rank window. Governance
 SHOULD NOT assign `QConDualHeight` or `QConPureHeight` until **all 36 consensus
@@ -238,16 +255,33 @@ retain the 48/16,224 and 52/1,636 byte key/signature sizes; algorithm dispatch
 MUST select the governed SHAKE-256 implementation, never reinterpret a SHA2 key
 or signature. The SHA2 XMSS OID (`0x0000000E`) applies only to `0x0030`, and
 `SubtreeCert.subtreeAlgID` MAY select any active `TIER_2_ANCHOR` vote anchor
-authorized for `ROLE_CONSENSUS_VOTE` (`0x0030` or `0x0032`). All `0x12`/`0x30`
-role checks in this IIP mean the selected, activated role-compatible
-`TIER_2_ANCHOR` scheme. Other parameter sizes require a new version.
+authorized for `ANCHOR_ROLE_CONSENSUS_VOTE` (`0x01`, e.g., `0x0030` or `0x0032`).
+All `0x12`/`0x30` role checks in this IIP mean the selected, activated
+role-compatible `TIER_2_ANCHOR` scheme. Other parameter sizes require a new
+version.
 
-**Backup-anchor pre-authorization and deterministic `H + 1` post-quarantine cutover.**
+**Canonical `SchemeRecord.anchorRoles` bitmask (aligned identically with `IIP-67` §5.3(4)):**
+- `ANCHOR_ROLE_CONSENSUS_VOTE = 1 << 0` (`0x01`): ephemeral BFT consensus votes
+  and headers (`0x0030`, backup `0x0032`; `anchorRoles = 0x01`).
+- `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT = 1 << 1` (`0x02`): online consensus
+  sub-root, epoch finality checkpoints, P2P auth, and Stage B+ quarantine
+  (`0x0012`, backup `0x0022`).
+- `ANCHOR_ROLE_COLD_ROOT = 1 << 2` (`0x04`): offline cold-root custody
+  (`0x0012`, backup `0x0022`; thus `0x0012` and `0x0022` carry immutable
+  `anchorRoles = 0x06`).
+
+**Backup-anchor pre-authorization and deterministic `H_q + 1` post-quarantine cutover.**
 Each `CandidateGuardRecord` (§3.1) carries optional pre-authorized backup-anchor
-slots `backupRoot{AlgID, PK}` (`ROLE_COLD_ROOT`) and `backupSubRoot{AlgID, PK}`
-(`ROLE_SUBROOT_CHECKPOINT_P2P`), configured with PoP acceptance signatures via
-`SET_BACKUP_KEYS` (`op = 11`, §3.3), and delegates MAY pre-publish standby
-`SubtreeCert`s (`op = 7`) under an active backup vote anchor (e.g., `0x0032`).
+slots `backupRoot{AlgID, PK}` (`ANCHOR_ROLE_COLD_ROOT`, `0x04`) and
+`backupSubRoot{AlgID, PK}` (`ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT`, `0x02`),
+configured with PoP acceptance signatures via `SET_BACKUP_KEYS` (`op = 11`, §3.3),
+and delegates MAY pre-publish **standby** `SubtreeCert`s via `PUBLISH_SUBTREE_CERT`
+(`op = 7`, §3.3) signed by their non-empty `backupSubRoot` (`signerRole = 0x02`)
+or `backupRoot` (`signerRole = 0x01`) and/or targeting an active backup vote
+anchor (e.g., `0x0032`). Standby certificates signed by a backup issuer are
+stored in `_subtreeCert` and remain unusable for consensus headers, proposals,
+or votes until that backup key becomes `effectiveSubRoot` / `effectiveRoot` at
+`H_q + 1` following quarantine of the primary issuer anchor.
 For any height `H` (evaluating parent state `H - 1`), define a candidate's live
 anchor authorities deterministically:
 - `effectiveRoot(guard, H)` equals `(guard.rootAlgID, guard.rootPubKey)` while
@@ -257,9 +291,12 @@ anchor authorities deterministically:
   over** to `(guard.backupRootAlgID, guard.backupRootPK)` (provided
   `backupRootPK` is non-empty and `backupRootAlgID` is an unquarantined
   `TIER_2_ANCHOR`; otherwise root control-plane operations remain frozen until
-  hard-fork rescue, never falling back to ECDSA). The first subsequent
-  `ROTATE_ROOT` / `TRANSFER_OWNERSHIP` promotes the surviving root into the
-  primary `rootAlgID`/`rootPubKey` fields.
+  hard-fork rescue, never falling back to ECDSA). A subsequent `ROTATE_ROOT`
+  (`op = 8`) or `TRANSFER_OWNERSHIP` (`op = 2`) supplying
+  `newRootGuard == (backupRootAlgID, backupRootPK)` atomically promotes the
+  surviving backup root into `(rootAlgID, rootPubKey)` and clears
+  `backupRootAlgID = 0, backupRootPK = empty` in the same transition without
+  violating pairwise key distinctness (§3.1, §3.3).
 - `effectiveSubRoot(guard, H)` equals `(guard.subRootAlgID, guard.consensusSubRootPK)`
   while `guard.subRootAlgID` is an unquarantined `TIER_2_ANCHOR` in parent state;
   if `guard.subRootAlgID` transitions to `TIER_3_QUARANTINED` in block `H_q`,
@@ -269,34 +306,43 @@ anchor authorities deterministically:
   `TIER_2_ANCHOR`, preserving `subRootGeneration`). Likewise, any `SubtreeCert`
   whose `subtreeAlgID` or issuer anchor was quarantined in `H_q` becomes invalid
   at **`H_q + 1`**, cutting consensus headers, proposals, and votes over at
-  **`H_q + 1`** to pre-published `SubtreeCert`s signed by `effectiveSubRoot` (or
-  `effectiveRoot`) under a surviving `TIER_2_ANCHOR` `subtreeAlgID`.
+  **`H_q + 1`** to pre-published standby `SubtreeCert`s signed by the newly
+  active `effectiveSubRoot` (or `effectiveRoot`) under a surviving
+  `TIER_2_ANCHOR` `subtreeAlgID`.
 
-**Per-role quarantine anchor survival.** Per `IIP-67` §5.3, `TIER_2_ANCHOR`
-schemes can never be quarantined by advisory validator quorums or `0x0000`
-classical signatures (only by on-chain `SCHEME_WIDE` cryptographic evidence or a
-hard fork), and `CipherRegistry` (`0x670001`) MUST enforce anchor survival
-**separately for each distinct IIP-66 role** (`SchemeRecord.anchorRoles`) before
-transitioning any anchor to `TIER_3_QUARANTINED` (emitting `CriticalAnchorBreakAlert`
-instead of quarantining if survival fails):
-1. **Ephemeral consensus votes and headers (`ROLE_CONSENSUS_VOTE`, initially `{0x0030}`):**
+**`TIER_2_ANCHOR` quarantine path and per-role anchor survival.** Under
+`ParamsV1`, **`TIER_2_ANCHOR` quarantine occurs via hard fork** (never via
+advisory validator quorums, never via `0x0000` classical signatures, and **never
+via delegate canaries** — delegate canaries apply exclusively to non-anchor
+schemes and do not apply to `TIER_2_ANCHOR`). Pre-authorized standby backup
+anchors (`SET_BACKUP_KEYS` `op = 11` and standby `op = 7` certificates) ensure
+that once a hard fork or a future constitutional anchor-quarantine mechanism
+transitions a primary anchor to `TIER_3_QUARANTINED` at height `H_q`, cutover
+completes immediately at `H_q + 1` with zero classical fallback. Wherever
+`CipherRegistry` (`0x670001`) evaluates non-fork `SCHEME_WIDE` cryptographic
+evidence against a `TIER_2_ANCHOR` (`IIP-67` §5.3(4) / §5.4), it MUST enforce
+anchor survival **separately for each distinct `SchemeRecord.anchorRoles` bit**
+before transitioning any anchor to `TIER_3_QUARANTINED` (emitting
+`CriticalAnchorBreakAlert` instead of quarantining if survival fails):
+1. **Ephemeral consensus votes and headers (`ANCHOR_ROLE_CONSENSUS_VOTE = 0x01`, initially `{0x0030}`):**
    Quarantining `0x0030` MUST NOT execute unless a replacement vote anchor (e.g.,
    `0x0032` `XMSS-SHAKE256_16_192`) is already active as `TIER_2_ANCHOR` **AND**
    at least 17 distinct active members of the current `EpochCommitteeRecord`
    already have valid published `SubtreeCert`s (`_subtreeCert`) covering the
    current epoch under that surviving vote anchor and surviving issuer key.
-2. **Online sub-root, checkpoints, and P2P auth (`ROLE_SUBROOT_CHECKPOINT_P2P`, initially `{0x0012}`):**
+2. **Online sub-root, checkpoints, P2P auth, and Stage B+ quarantine (`ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT = 0x02`, initially `{0x0012}`):**
    Quarantining `0x0012` MUST NOT execute unless a replacement stateless anchor
    (e.g., `0x0022` `SLH-DSA-SHAKE-192s`) is already active as `TIER_2_ANCHOR`
    **AND** at least 17 distinct active members of the current `EpochCommitteeRecord`
    already have non-empty pre-authorized `backupSubRoot{AlgID, PK}` registered via
-   `SET_BACKUP_KEYS` (`op = 11`) under that surviving anchor (plus published
-   `SubtreeCert`s issued by that surviving authority).
-3. **Offline cold root custody (`ROLE_COLD_ROOT`, initially `{0x0012}`):**
+   `SET_BACKUP_KEYS` (`op = 11`) under that surviving anchor (plus pre-published
+   standby `SubtreeCert`s issued by that surviving authority).
+3. **Offline cold root custody (`ANCHOR_ROLE_COLD_ROOT = 0x04`, initially `{0x0012}`):**
    Quarantining `0x0012` MUST also retain at least one surviving `TIER_2_ANCHOR`
-   authorized for cold-root custody (`ROLE_COLD_ROOT`) with at least 17 active
-   committee members holding pre-authorized `backupRoot{AlgID, PK}` under that
-   surviving anchor (a quarantined key MUST NOT self-authorize its own replacement).
+   authorized for cold-root custody (`ANCHOR_ROLE_COLD_ROOT = 0x04`) with at
+   least 17 active committee members holding pre-authorized `backupRoot{AlgID, PK}`
+   under that surviving anchor (a quarantined key MUST NOT self-authorize its own
+   replacement).
 
 Algebraic hashes such as Poseidon, Poseidon2, Rescue, and Monolith MUST NOT
 replace the specified hash functions.
@@ -335,7 +381,13 @@ confers no candidate-management grant. An absent sub-root or backup key is empty
 not an all-zero key. Non-empty all-zero keys are invalid. Within a candidate, all
 present keys among `{rootPubKey, consensusSubRootPK, backupRootPK, backupSubRootPK}`
 MUST be pairwise distinct, and none may collide with any primary or backup PQ key
-of another candidate (`ErrDuplicateCandidatePQKey`). Key uniqueness is checked
+of another candidate (`ErrDuplicateCandidatePQKey`). When a post-quarantine
+`ROTATE_ROOT` (`op = 8`) or `TRANSFER_OWNERSHIP` (`op = 2`) promotes a surviving
+`backupRootPK` into `rootPubKey` (or `SET_CONSENSUS_SUBROOT` `op = 6` / atomic
+sub-root replacement on `op = 2`/`8` promotes a surviving `backupSubRootPK` into
+`consensusSubRootPK`), the corresponding backup slot MUST be cleared atomically
+in the same transition so post-state pairwise distinctness holds without
+self-collision (§3.3). Key uniqueness is checked
 against all active records, not only the elected committee.
 
 **Unified Cross-IIP 64–68 Wire & Storage Allocation Table.** All new `ActionCore`
@@ -363,11 +415,12 @@ allocated by appending blindly to an unrelated `iota` enumeration.
 | `ReceiptStatus` | `200–215` | Existing staking codes | Core staking | Deployed (`iotex-proto` `v0.6.14`) |
 | `ReceiptStatus` | `216–221` | `ErrBucketGuarded` (`216`), `ErrBucketNotGuarded` (`217`), `ErrGuardMismatch` (`218`), `ErrGuardSignature` (`219`), `ErrGuardScope` (`220`), `ErrCandidateMismatch` (`221`) | `IIP-65` | Shipped (`iotex-proto` `v0.6.14`); `218–220` shared with `IIP-66` & `IIP-68` |
 | `ReceiptStatus` | `222–224` | `ErrCandidateGuarded` (`222`), `ErrCandidateNotGuarded` (`223`), `ErrDuplicateCandidatePQKey` (`224`) | `IIP-66` | Append-only integration allocation |
-| `ReceiptStatus` | `225–238` | `ErrClassMismatch` (`225`), `ErrVaultUnbinding` (`226`), `ErrVaultClosed` (`227`), `ErrAlreadyUnbinding` (`228`), `ErrUnbindNotElapsed` (`229`), `ErrUnbindElapsed` (`230`), `ErrCancelCooldown` (`231`), `ErrStaleRequestId` (`232`), `ErrFutureRequestId` (`233`), `ErrBelowMinBalance` (`234`), `ErrGuardQuarantined` (`235`), `ErrPendingRecoveryFreeze` (`236`), `ErrBountyEncumbered` (`237`), `ErrUnsafeClassACustody` (`238`) | `IIP-65` Draft 6 | Reserved (`14` `ParamsV2` statuses owned by `IIP-65`) |
-| `ReceiptStatus` | `239–245` | `IIP-68` & expansion | `IIP-68` / Reserved | Unallocated |
+| `ReceiptStatus` | `225–240` | `ErrClassMismatch` (`225`), `ErrVaultUnbinding` (`226`), `ErrVaultClosed` (`227`), `ErrAlreadyUnbinding` (`228`), `ErrUnbindNotElapsed` (`229`), `ErrUnbindElapsed` (`230`), `ErrCancelCooldown` (`231`), `ErrStaleRequestId` (`232`), `ErrFutureRequestId` (`233`), `ErrBelowMinBalance` (`234`), `ErrGuardQuarantined` (`235`), `ErrPendingRecoveryFreeze` (`236`), `ErrBountyEncumbered` (`237`), `ErrUnsafeClassACustody` (`238`), `ErrQuarantineFrozenClassicalOwner` (`239`), `ErrOwnerIsPQOnly` (`240`) | `IIP-65` Stage 2 | Reserved (`16` `ParamsV2` statuses owned by `IIP-65` Stage 2) |
+| `ReceiptStatus` | `241–245` | `IIP-68` & expansion | `IIP-68` / Reserved | Unallocated |
 | `StakingNamespace` | `0–8` | `_const` (`0`), `_bucket` (`1`), `_voterIndex` (`2`), `_candIndex` (`3`), `_endorsement` (`4`), `_candidateRewardSnapshot` (`5`), `LSDVoterIndexPrefix` (`6`), `eracow.ControlPrefix` (`7`), `eracow.EntryPrefix` (`8`) | Core / `IIP-59` / LSD / EraCoW | Deployed |
-| `StakingNamespace` | `9` | `_bucketGuard` | `IIP-65` | Class B guard; `key = 0x09 \|\| uint64_be(bucketIndex)` |
-| `StakingNamespace` | `10–13` | `_vaultBucket` (`10`), `_vaultGuard` (`11`), `_vaultMeta` (`12`), `_stakingGuardV2` (`13`) | `IIP-65` Draft 6 | Reserved for `IIP-65` `ParamsV2` (`10–12` Class A vaults; `13` Class B V2 record/index) |
+| `StakingNamespace` | `9` | `_bucketGuard` | `IIP-65` Stage 1 | Class B guard; `key = 0x09 \|\| uint64_be(bucketIndex)` |
+| `StakingNamespace` | `10–12` | `_vaultBucket` (`10`), `_vaultGuard` (`11`), `_vaultMeta` (`12`) | `IIP-65` Stage 2 | Reserved for `IIP-65` `QSBHarmonizeHeight` (`ParamsV2`) Class A vaults |
+| `StakingNamespace` | `13` | `_anchorRing` | `IIP-65` Stage 1 | Active from `QSBHeight` (`IIP-65` Stage 1); in-state EIP-2935-style block-hash ring buffer |
 | `StakingNamespace` | `14` | `_candGuard` | `IIP-66` | `candidateID(20)` -> `CandidateGuardRecord` |
 | `StakingNamespace` | `15` | `_subtreeCert` | `IIP-66` | `candidateID(20) \|\| certID(32)` -> `StoredSubtreeCert` |
 | `StakingNamespace` | `16` | `_consensusCursor` (Deprecated in consensus state) | `IIP-66` | **Retired from consensus state (`DeltaStateDigest`) per §5.2**; reserved tag never reused |
@@ -380,7 +433,7 @@ allocated by appending blindly to an unrelated `iota` enumeration.
 | `StakingNamespace` | `24` | `_epochSMTRoot` | `IIP-66` Draft 5 | `uint64(epochNum)` -> `bytes32(epochStateCommitment)` persisted at `H_e` (§6) |
 | `StakingNamespace` | `25` | `_resumeHorizon` | `IIP-66` Draft 5 | Singleton `ResumeHorizonState` (`nextNonce` & last anchored stall/resume horizon, §4.2) |
 | `iip68` namespace | `B`, `C`, `R` | `BountyRecord`, `BountySlot`, reservation | `IIP-68` | Dedicated namespace; zero collision with `StakingNamespace` |
-| EVM system contracts & precompiles | `0x640001`, `0x640002`, `0x64000B`, `0x650001`, `0x670001`, `0x670002`, `0x67000C` | `PQKeyRegistry`, `ZKStarkColdVerifier`, `PQVerifyPrecompile`, `PQAssetVault`, `CipherRegistry`, `BountyVaultRegistry`, `RV64IMSandboxPrecompile` | `IIP-64`, `IIP-65`, `IIP-67` | Dedicated EVM contract storage / stateless precompiles; no `StakingNamespace` tag used |
+| EVM system contracts & precompiles | `0x640001`, `0x640002`, `0x64000B`, `0x650001`, `0x650002`, `0x670001`, `0x670002`, `0x67000C` | `PQKeyRegistry`, `ZKStarkColdVerifier`, `PQVerifyPrecompile`, `PQAssetVault`, `QSBContextPrecompile`, `CipherRegistry`, `BountyVaultRegistry`, `RV64IMSandboxPrecompile` | `IIP-64`, `IIP-65`, `IIP-67` | Dedicated EVM contract storage / stateless precompiles; no `StakingNamespace` tag used |
 
 Every active `StakingNamespace` record type (`14–15`, `17–25`) MUST receive its
 own `RegisterObjectStorage` registration in `state/factory/erigonstore/registry.go`,
@@ -406,6 +459,7 @@ message CandidateGuardRecord {
   bytes backupRootPK = 15;
   uint32 backupSubRootAlgID = 16;
   bytes backupSubRootPK = 17;
+  uint64 highestSubtreeSeq = 18;  // highest registered subtreeSeq in _subtreeCert for current subRootGeneration; resets to 0 on subRootGeneration increment
 }
 message StoredSubtreeCert { bytes certificate = 1; }
 message StoredEpochCheckpoint { bytes checkpoint = 1; }
@@ -434,8 +488,10 @@ message ElectionFreezeState {
   uint64 preTriggerPollHeight = 3;
   uint64 freezeUntilHeight = 4;
   uint64 frozenEpoch = 5;
-  bytes reasonHash = 6;           // 32 bytes
-  uint64 freezeNonce = 7;         // monotonic across episodes; never reset
+  bytes reasonHash = 6;              // 32 bytes
+  uint64 freezeNonce = 7;            // monotonic across episodes; never reset
+  uint64 cumulativeFrozenBlocks = 8; // cumulative frozen block count carried across episodes within FREEZE_COOLDOWN
+  uint64 lastFreezeEndHeight = 9;    // end height of latest freeze episode (freezeUntilHeight on expiry, or lift height on LiftElectionFreeze)
 }
 message EndorserConsentRecord {
   bytes candidateID = 1;          // 20 bytes
@@ -499,11 +555,11 @@ message BindCandidateGuard {
 `BIND` has no sponsor field or anchor, matching IIP-65: the execution-time owner
 submits it directly, and its account envelope authorizes the configuration.
 It succeeds only for an existing unguarded candidate and that candidate's owner.
-Verify root acceptance (under an active `TIER_2_ANCHOR` `ROLE_COLD_ROOT` scheme,
-`0x0012` initially or governed `0x0022`) with `newRootGeneration = 1`,
+Verify root acceptance (under an active `TIER_2_ANCHOR` `ANCHOR_ROLE_COLD_ROOT`
+scheme (`0x04`), `0x0012` initially or governed `0x0022`) with `newRootGeneration = 1`,
 `resultingOwner = Owner`, and `callHash = 0^64`. A non-empty sub-root requires an
-active `TIER_2_ANCHOR` `ROLE_SUBROOT_CHECKPOINT_P2P` scheme (`0x0012` initially
-or governed `0x0022`), a 48-byte key, and a 16,224-byte `SUBROOT_ACCEPT`
+active `TIER_2_ANCHOR` `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` scheme (`0x02`, `0x0012`
+initially or governed `0x0022`), a 48-byte key, and a 16,224-byte `SUBROOT_ACCEPT`
 signature with `targetSubRootGeneration = 1` and `callHash = 0^64`. Otherwise all
 three sub-root fields MUST be empty/zero. Record `rootGeneration = 1`,
 `subRootGeneration = 1`, `boundHeight = currentHeight`, and immutable
@@ -654,15 +710,18 @@ operations (`ops 1–6` and `ops 8–11`) carry exactly one current `effectiveRo
 signature (`sig`) over `CAND_CALL`, verify `rootGeneration`, `nonce`, `anchorHeight`,
 `anchorHash`, and `deadline`, and increment `guard.nonce` once. **Operation `7`
 (`PUBLISH_SUBTREE_CERT`) is authorized solely by the `SubtreeCert`'s own issuer
-signature (`k = 1`, `signerRole = 0x02` under `effectiveSubRoot` or `0x01` under
-`effectiveRoot`), constructs no `CAND_CALL`, carries empty/zero `rootGeneration`,
+signature (`k = 1`, `signerRole = 0x02` under `effectiveSubRoot` or non-empty
+`backupSubRoot`, or `0x01` under `effectiveRoot` or non-empty `backupRoot`),
+constructs no `CAND_CALL`, carries empty/zero `rootGeneration`,
 `nonce`, `deadline`, `anchorHeight`, `anchorHash`, and `sig` (with optional
 `sponsor`), and does NOT consume or increment `guard.nonce`** — replay is
-prevented deterministically by `(subRootGeneration, subtreeSeq)` monotonicity and
+prevented deterministically by `(subRootGeneration, subtreeSeq)` monotonicity
+(advancing `guard.highestSubtreeSeq`) and
 `certID` idempotence in `_subtreeCert`, keeping cold roots offline across routine
-tree rotations and mandatory inline-cert registrations (§4.1). `newRootGuard`
-contains an active `TIER_2_ANCHOR` `ROLE_COLD_ROOT` algorithm (`0x0012` or
-governed `0x0022`), a nonzero 48-byte key, and one acceptance signature. A
+tree rotations, standby backup pre-publications, and mandatory inline-cert
+registrations (§4.1). `newRootGuard`
+contains an active `TIER_2_ANCHOR` `ANCHOR_ROLE_COLD_ROOT` algorithm (`0x04`,
+`0x0012` or governed `0x0022`), a nonzero 48-byte key, and one acceptance signature. A
 profile's omitted field means unchanged; supplying its current value is
 permitted. Every SLH signature field has exactly 16,224 bytes when required and
 is empty otherwise.
@@ -673,16 +732,16 @@ commission and compounding fields; it cannot silently unlock routing.
 | Op | Name | Allowed payload fields and effect |
 |---|---|---|
 | 1 | `UPDATE_PROFILE` | `name`, `operatorAddress`, `rewardAddress`, optional `blsPubKey` with `blsPop`; at least one profile field present. Apply current name/address uniqueness and profile validation. BLS bytes are allowed only before `QConPureHeight`, with the existing BLS key/PoP validation (`VerifyBLSPop` bound to `candidateID`); PoP without a key is invalid. Both BLS fields MUST be empty in Stage C. |
-| 2 | `TRANSFER_OWNERSHIP` | Required `newOwner`, optional `newRootGuard`, optional `subRootAlgID`/`consensusSubRootPK`/`subRootAcceptSig` (when replacing `newRootGuard`). Preserve `candidateID` and `firstBoundHeight`; apply existing owner uniqueness and self-stake-clear/vote-weight semantics. Without `newRootGuard`, retain the current root, sub-root, `rootGeneration`, and `subRootGeneration` (`subRoot*` fields MUST be empty). With `newRootGuard`, require `CAND_ACCEPT` (`newRootGeneration = rootGeneration + 1`), advance `rootGeneration` by 1, and **preserve `consensusSubRootPK` and `subRootGeneration` unchanged** when `subRoot*` fields are omitted (zero consensus downtime), or atomically replace `consensusSubRootPK` and advance `subRootGeneration` to `subRootGeneration + 1` (cutting over at `H + 1`, §4.1) when `subRoot*` + `SUBROOT_ACCEPT` are supplied. |
+| 2 | `TRANSFER_OWNERSHIP` | Required `newOwner`, optional `newRootGuard`, optional `subRootAlgID`/`consensusSubRootPK`/`subRootAcceptSig` (when replacing `newRootGuard`). Preserve `candidateID` and `firstBoundHeight`; apply existing owner uniqueness and self-stake-clear/vote-weight semantics. Without `newRootGuard`, retain the current root, sub-root, `rootGeneration`, and `subRootGeneration` (`subRoot*` fields MUST be empty). With `newRootGuard`, require `CAND_ACCEPT` (`newRootGeneration = rootGeneration + 1`), advance `rootGeneration` by 1, and **preserve `consensusSubRootPK` and `subRootGeneration` unchanged** when `subRoot*` fields are omitted (zero consensus downtime), or atomically replace `consensusSubRootPK` and advance `subRootGeneration` to `subRootGeneration + 1` (cutting over at `H + 1`, §4.1) when `subRoot*` + `SUBROOT_ACCEPT` are supplied. If `newRootGuard` promotes the candidate's own surviving post-quarantine `(backupRootAlgID, backupRootPK)` into `(rootAlgID, rootPubKey)`, atomically clear `backupRootAlgID = 0, backupRootPK = empty` (and likewise clear `backupSubRoot*` if an atomic sub-root replacement promotes the candidate's own surviving `backupSubRootPK`) so pairwise key distinctness holds without self-collision (§3.1). |
 | 3 | `ACTIVATE_SELF_STAKE` | `selfStakeBucketIndex` (zero is valid) and optional `endorserConsentSig`. Reuse `CandidateActivate` checks, including bucket ownership/endorsement, maturity, and self-stake eligibility. If `bucket.Owner == cand.Owner`, add `selfStakeBucketIndex` to `protectedSelfStakeBuckets`. If `bucket.Owner != cand.Owner`, add to `protectedSelfStakeBuckets` + `_endorserConsent` **only** if the bucket has an active `IIP-65` `BucketGuard` and `endorserConsentSig` verifies under that `BucketGuard` key; otherwise keep the bucket outside `protectedSelfStakeBuckets` so the third-party endorser retains `IntentToRevoke`/`Revoke`. |
 | 4 | `DEACTIVATE` | `deactivateOp` only: `0 = REQUEST`, `1 = CONFIRM`. Reuse `IIP-61` request/confirm timing, state and vote-weight transitions; no shortcut of the exit delay. |
 | 5 | `SET_VOTER_REWARD_OPT_IN` | No payload fields. Reuse the one-way `IIP-59` opt-in, including its already-opted-in failure. |
-| 6 | `SET_CONSENSUS_SUBROOT` | `subRootAlgID`, `consensusSubRootPK`, `subRootAcceptSig`, `minSubtreeSeqFloor`. Non-empty key requires active `TIER_2_ANCHOR` `subRootAlgID` and `SUBROOT_ACCEPT` for `targetSubRootGeneration = subRootGeneration + 1`; empty key requires zero algorithm and empty signature and revokes consensus authority immediately at `H + 1` (clearing an active delegate's sub-root to empty when fewer than 17 ready seats remain is allowed only as emergency revocation, never as an implicit side effect of op 2/8). Advances `subRootGeneration` to `subRootGeneration + 1` (**leaving `rootGeneration` unchanged**), takes effect immediately at `H + 1`, resets the new `subRootGeneration`'s `subtreeSeq` space (`0` / `minSubtreeSeqFloor`), and disregards all prior-`subRootGeneration` certificate sequence bounds (retaining `UsedXMSSKey` key-reuse tombstones). |
-| 7 | `PUBLISH_SUBTREE_CERT` | `subtreeCert` and optional `sponsor` ONLY (`rootGeneration`, `nonce`, `deadline`, `anchorHeight`, `anchorHash`, `sig` MUST be zero/empty; **no cold-root `CAND_CALL` and no `guard.nonce` increment**, `k = 1`). Verify the fixed `SubtreeCert`'s active `TIER_2_ANCHOR` `subtreeAlgID` and issuer (`effectiveSubRoot` for `0x02`, `effectiveRoot` for `0x01`), `certID`, exact `cert.subRootGeneration == guard.subRootGeneration`, parent-state-only `subtreeSeq` ordering and step bound (`<= highestSeq + 65,536`, §4.1), `UsedXMSSKey` non-reuse, and epoch window (`startEpoch ∈ {currentEpoch, currentEpoch + 1}`). Deterministically writes `_subtreeCert` and `_usedXMSSKey` into consensus state. Cannot reserve arbitrary keys or grant candidate authority to a sub-root. |
-| 8 | `ROTATE_ROOT` | Required `newRootGuard`, optional `subRootAlgID`/`consensusSubRootPK`/`subRootAcceptSig`; `CAND_ACCEPT` binds `newRootGeneration = rootGeneration + 1` and `SHA-512(CAND_CALL)`, advances `rootGeneration` once, and **preserves existing `consensusSubRootPK` and `subRootGeneration` unchanged** when `subRoot*` fields are omitted (active XMSS trees continue seamlessly across epoch boundaries with zero downtime, §4.1), or atomically replaces `consensusSubRootPK` and advances `subRootGeneration` to `subRootGeneration + 1` (cutting over at `H + 1`) with `SUBROOT_ACCEPT` when supplied. Same-key rotation is permitted and invalidates outstanding root `CAND_CALL` authorizations while retaining immutable `firstBoundHeight`. |
+| 6 | `SET_CONSENSUS_SUBROOT` | `subRootAlgID`, `consensusSubRootPK`, `subRootAcceptSig`, `minSubtreeSeqFloor`. Non-empty key requires active `TIER_2_ANCHOR` `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` (`0x02`) `subRootAlgID` and `SUBROOT_ACCEPT` for `targetSubRootGeneration = subRootGeneration + 1` (if promoting the candidate's own surviving post-quarantine `backupSubRootPK` into `consensusSubRootPK`, atomically clear `backupSubRootAlgID = 0, backupSubRootPK = empty` to preserve pairwise distinctness); empty key requires zero algorithm and empty signature and revokes consensus authority immediately at `H + 1` (clearing an active delegate's sub-root to empty when fewer than 17 ready seats remain is allowed only as emergency revocation, never as an implicit side effect of op 2/8). Advances `subRootGeneration` to `subRootGeneration + 1` (**leaving `rootGeneration` unchanged**), takes effect immediately at `H + 1`, resets `highestSubtreeSeq = 0` and the new `subRootGeneration`'s `subtreeSeq` space (`0` / `minSubtreeSeqFloor`), and disregards all prior-`subRootGeneration` certificate sequence bounds (retaining `UsedXMSSKey` key-reuse tombstones). |
+| 7 | `PUBLISH_SUBTREE_CERT` | `subtreeCert` and optional `sponsor` ONLY (`rootGeneration`, `nonce`, `deadline`, `anchorHeight`, `anchorHash`, `sig` MUST be zero/empty; **no cold-root `CAND_CALL` and no `guard.nonce` increment**, `k = 1`). Verify the fixed `SubtreeCert`'s active `TIER_2_ANCHOR` `subtreeAlgID` (`ANCHOR_ROLE_CONSENSUS_VOTE = 0x01`) and issuer signature: for `signerRole = 0x02`, accept either `effectiveSubRoot` **or** a non-empty unquarantined `backupSubRoot` (`ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT = 0x02`); for `signerRole = 0x01`, accept either `effectiveRoot` **or** a non-empty unquarantined `backupRoot` (`ANCHOR_ROLE_COLD_ROOT = 0x04`). Verify `certID`, exact `cert.subRootGeneration == guard.subRootGeneration`, parent-state-only `subtreeSeq` ordering and step bound (`<= highestSeq + 65,536`, §4.1), `UsedXMSSKey` non-reuse, and epoch window (`startEpoch ∈ {currentEpoch, currentEpoch + 1}`). Deterministically writes `_subtreeCert` and `_usedXMSSKey` and advances `guard.highestSubtreeSeq = max(guard.highestSubtreeSeq, cert.subtreeSeq)` in consensus state. Certificates signed by `backupSubRoot` or `backupRoot` while the primary anchor is still active are stored as **standby** certificates and remain unusable for consensus headers, proposals, or votes until that backup key becomes `effectiveSubRoot` / `effectiveRoot` at `H_q + 1` after quarantine (§2, §4.1). Cannot reserve arbitrary keys or grant candidate authority to a sub-root. |
+| 8 | `ROTATE_ROOT` | Required `newRootGuard`, optional `subRootAlgID`/`consensusSubRootPK`/`subRootAcceptSig`; `CAND_ACCEPT` binds `newRootGeneration = rootGeneration + 1` and `SHA-512(CAND_CALL)`, advances `rootGeneration` once, and **preserves existing `consensusSubRootPK` and `subRootGeneration` unchanged** when `subRoot*` fields are omitted (active XMSS trees continue seamlessly across epoch boundaries with zero downtime, §4.1), or atomically replaces `consensusSubRootPK` and advances `subRootGeneration` to `subRootGeneration + 1` (cutting over at `H + 1`) with `SUBROOT_ACCEPT` when supplied. Same-key rotation is permitted and invalidates outstanding root `CAND_CALL` authorizations while retaining immutable `firstBoundHeight`. When `effectiveRoot` has cut over to `(backupRootAlgID, backupRootPK)` after quarantine of `rootAlgID`, supplying `newRootGuard == (backupRootAlgID, backupRootPK)` atomically promotes the backup root into `(rootAlgID, rootPubKey)` and clears `backupRootAlgID = 0, backupRootPK = empty` (and likewise clears `backupSubRoot*` if an atomic sub-root replacement promotes the candidate's own surviving `backupSubRootPK`), preserving pairwise key distinctness without triggering `ErrDuplicateCandidatePQKey` (§3.1). |
 | 9 | `SET_REWARD_ROUTING` | Required `rewardRouting` only. Atomically replace the candidate's complete `IIP-59` routing, set `rewardRoutingLocked = true` permanently, and apply existing commission/compounding eligibility and snapshot timing. |
 | 10 | `RELEASE_SELF_STAKE` (`OpReleaseSelfStake`) | `selfStakeBucketIndex` and `deactivateOp ∈ {0, 1, 2, 3}` only. Permitted ONLY when `selfStakeBucketIndex` is in `protectedSelfStakeBuckets`, is **no longer** `cand.SelfStakeBucketIdx` (retired via self-stake replacement, ownership transfer, or completed `IIP-61` `DEACTIVATE CONFIRM` exit), AND `bucket.Owner == cand.Owner` (`ErrGuardScope` on third-party buckets). `0 = MIGRATE_TO_BUCKET_GUARD` (moves the retired bucket out of `protectedSelfStakeBuckets` into an `IIP-65` `BucketGuard` under `effectiveRoot`, requiring `EnableBucketGuard` and `!bg.IsGuarded()`), `1 = DISABLE_AUTO_STAKE` (sets `autoStake = false` while keeping duration), `2 = UNSTAKE` (unstakes the retired bucket), `3 = WITHDRAW` (withdraws matured unstaked principal to `bucket.Owner`, emits `WITHDRAW_BUCKET`, and removes `selfStakeBucketIndex` from `protectedSelfStakeBuckets`). |
-| 11 | `SET_BACKUP_KEYS` | `backupRootAlgID`, `backupRootPK`, `backupRootAcceptSig`, `backupSubRootAlgID`, `backupSubRootPK`, `backupSubRootAcceptSig` only. Configures or clears pre-authorized backup anchors for forkless `H + 1` post-quarantine cutover (§2). An empty `backupRootPK` requires `backupRootAlgID = 0` and empty `backupRootAcceptSig` (clearing the backup root); a non-empty 48-byte `backupRootPK` requires an activated `TIER_2_ANCHOR` `ROLE_COLD_ROOT` scheme **distinct from `effectiveRoot.algID`** (e.g., `0x0022` backing up `0x0012`), global key uniqueness (`ErrDuplicateCandidatePQKey`), and a valid 16,224-byte `CAND_ACCEPT` (`backupRootAcceptSig`) with `newRootGeneration = guard.rootGeneration`, `resultingOwner = cand.Owner`, and `callHash = SHA-512(CAND_CALL)`. Likewise, an empty `backupSubRootPK` requires `backupSubRootAlgID = 0` and empty `backupSubRootAcceptSig`; a non-empty 48-byte `backupSubRootPK` requires an activated `TIER_2_ANCHOR` `ROLE_SUBROOT_CHECKPOINT_P2P` scheme **distinct from `effectiveSubRoot.algID`**, global key uniqueness, and a valid 16,224-byte `SUBROOT_ACCEPT` (`backupSubRootAcceptSig`) with `targetSubRootGeneration = guard.subRootGeneration` and `callHash = SHA-512(CAND_CALL)`. Increments `guard.nonce` once and leaves `rootGeneration` and `subRootGeneration` unchanged. |
+| 11 | `SET_BACKUP_KEYS` | `backupRootAlgID`, `backupRootPK`, `backupRootAcceptSig`, `backupSubRootAlgID`, `backupSubRootPK`, `backupSubRootAcceptSig` only. Configures or clears pre-authorized backup anchors for deterministic `H_q + 1` post-quarantine cutover (§2). An empty `backupRootPK` requires `backupRootAlgID = 0` and empty `backupRootAcceptSig` (clearing the backup root); a non-empty 48-byte `backupRootPK` requires an activated `TIER_2_ANCHOR` `ANCHOR_ROLE_COLD_ROOT` (`0x04`) scheme **distinct from `effectiveRoot.algID`** (e.g., `0x0022` backing up `0x0012`), global key uniqueness (`ErrDuplicateCandidatePQKey`), and a valid 16,224-byte `CAND_ACCEPT` (`backupRootAcceptSig`) with `newRootGeneration = guard.rootGeneration`, `resultingOwner = cand.Owner`, and `callHash = SHA-512(CAND_CALL)`. Likewise, an empty `backupSubRootPK` requires `backupSubRootAlgID = 0` and empty `backupSubRootAcceptSig`; a non-empty 48-byte `backupSubRootPK` requires an activated `TIER_2_ANCHOR` `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` (`0x02`) scheme **distinct from `effectiveSubRoot.algID`**, global key uniqueness, and a valid 16,224-byte `SUBROOT_ACCEPT` (`backupSubRootAcceptSig`) with `targetSubRootGeneration = guard.subRootGeneration` and `callHash = SHA-512(CAND_CALL)`. Increments `guard.nonce` once and leaves `rootGeneration` and `subRootGeneration` unchanged. |
 
 At `BIND` and `ACTIVATE_SELF_STAKE`, candidate-owned (or explicitly PQ-consented)
 self-stake indices enter `protectedSelfStakeBuckets`, encoded as concatenated
@@ -752,9 +811,9 @@ paths, and self-stake reference changes. Handler checks alone are insufficient.
 The layer compares old and proposed values and requires a verified grant scoped
 to `(candidateID, rootGeneration, subRootGeneration, nonce, op, permitted field changes, bucket IDs)`.
 Only successful `effectiveRoot` verification (`ops 1–6, 8–11`) or `SubtreeCert`
-issuer verification (`op = 7`, scoped strictly to `_subtreeCert` and
-`_usedXMSSKey`) issues that grant; a general bypass flag or caller substitution
-is forbidden.
+issuer verification (`op = 7`, scoped strictly to `_subtreeCert`,
+`_usedXMSSKey`, and `CandidateGuardRecord.highestSubtreeSeq`) issues that grant;
+a general bypass flag or caller substitution is forbidden.
 
 Once guarded, ECDSA-only `CandidateUpdate`, `CandidateTransferOwnership`,
 `CandidateActivate`, `CandidateDeactivate` (`Request` and `Confirm`),
@@ -912,12 +971,20 @@ SubtreeCert = uint8(version = 1) || uint8(signerRole)
 certID      = SHA-256(SubtreeCert)
 ```
 
-The fixed size is 16,334 bytes. `signerRole = 0x01` selects `effectiveRoot`
-(cold root or post-quarantine `backupRoot`); `0x02` selects the non-empty
-`effectiveSubRoot` (consensus sub-root or post-quarantine `backupSubRoot`); and
-`0x03` selects a dedicated P2P-only XMSS subtree under §8, which MUST be rejected
-in all consensus contexts. `subtreeAlgID` MUST be an active `TIER_2_ANCHOR` vote
-algorithm authorized for `ROLE_CONSENSUS_VOTE` in parent state (`0x0030`
+The fixed size is 16,334 bytes. For consensus verification (`HEADER_MINT`,
+`ROUND_PROPOSAL`, votes, and inline certificates), `signerRole = 0x01` selects
+`effectiveRoot` (cold root or post-quarantine `backupRoot`); `0x02` selects the
+non-empty `effectiveSubRoot` (consensus sub-root or post-quarantine
+`backupSubRoot`); and `0x03` selects a dedicated P2P-only XMSS subtree under §8,
+which MUST be rejected in all consensus contexts. For `PUBLISH_SUBTREE_CERT`
+(`op = 7`, §3.3), `0x02` additionally accepts a non-empty unquarantined
+`backupSubRoot` and `0x01` additionally accepts a non-empty unquarantined
+`backupRoot`, storing the certificate in `_subtreeCert` as a **standby**
+certificate that remains unusable for consensus headers, proposals, or votes
+until that backup key becomes `effectiveSubRoot` / `effectiveRoot` at `H_q + 1`
+following quarantine of the primary issuer anchor (§2). `subtreeAlgID` MUST be
+an active `TIER_2_ANCHOR` vote algorithm authorized for
+`ANCHOR_ROLE_CONSENSUS_VOTE` (`0x01`) in parent state (`0x0030`
 `XMSS-SHA2_16_192` with OID `0x0000000E`, or `0x0032` `XMSS-SHAKE256_16_192`
 with OID `0x00000014` once activated; reject inactive/quarantined `subtreeAlgID`
 or mismatched `xmssPubKey` OID). The signature covers `SUBTREE_CERT` (§7),
@@ -1002,8 +1069,11 @@ or gossip arrival history:
   cert) MUST be rejected as consensus-invalid. For post-mint `BlockFooter(H-1)`
   commit witnesses or immutable `LOCK_QUORUM` re-proposals, proposers minting the
   next fresh block SHOULD sweep observed unregistered inline certs into `op = 7`
-  body actions, while unregistered inline certs per candidate per epoch are
-  strictly capped at `MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2` (§8, §9).
+  body actions. The `MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2` limit
+  is **gossip and local cache admission policy ONLY** (§8, §9) — proposal,
+  footer, and block validation MUST depend solely on the deterministic §4.1
+  parent-state predicate above (and per-block `MAX_INLINE_CERTS_PER_BLOCK = 24`),
+  never on arrival order or local cache counts.
 
 **Unambiguous epoch-snapshot + live `subRootGeneration` verification rule and rotation cutover.**
 Every consensus header, round proposal, and BFT vote at height `H` (in epoch `e`)
@@ -1047,11 +1117,14 @@ travel on gossip ahead of use or via `PUBLISH_SUBTREE_CERT` (`op = 7`). A
 ancestor state that is necessary to verify its round-proposal, mint, or PoL/PoU
 witnesses; a `BlockFooter` MUST retain certificates needed for its mint and
 commit witnesses that are absent from ancestor state. Sort inline certificates by
-`(candidateID, certID)`, reject duplicates and unreferenced entries, cap per-block
-entries at `MAX_INLINE_CERTS_PER_BLOCK = 24`, and cap **unregistered** inline
-certificates (certificates not yet committed in `_subtreeCert` via `op = 7`) at
-**`MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2`** per `(candidateID, epoch)`
-across gossip admission, vote caches, proposals, and footers (§8, §9).
+`(candidateID, certID)`, reject duplicates and unreferenced entries, and cap
+per-block entries at `MAX_INLINE_CERTS_PER_BLOCK = 24`. The per-epoch cap on
+unregistered inline certificates
+**`MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2`** per
+`(candidateID, epoch)` is **gossip and local vote/cert-cache admission policy
+ONLY** (§8, §9): proposal, footer, and block validation MUST depend solely on
+the deterministic §4.1 parent-state predicate (and `MAX_INLINE_CERTS_PER_BLOCK`),
+never on local gossip arrival order or admission counts.
 **Verification order (fail-fast):** When validating a `BlockProposal`, verifiers
 MUST locate and verify ONLY the inline/state certificate required for the
 outer `ROUND_PROPOSAL` signature **first**, and verify that `ROUND_PROPOSAL`
@@ -1131,7 +1204,11 @@ private seeds or a recoverable private leaf counter. Presence of an older
        non-zero `Sequence` and `CertID`): enter bounded pending-height mode at
        `H = tip + 1` — for rounds `r <= journal.MaxRound`, MUST NOT generate
        fresh signatures and MAY retransmit ONLY exact matching retained signatures
-       from `eManagerDB` reservations; for rounds `r > journal.MaxRound`, MAY sign
+       from `eManagerDB` reservations; for rounds
+       `journal.MaxRound < r <= max(journal.MaxRound, currentRound) + _abstainRounds`,
+       MUST abstain (protecting against a stale `MaxRound` at
+       `MaxHeight == tip + 1`); and ONLY for rounds
+       **`r > max(journal.MaxRound, currentRound) + _abstainRounds`** MAY sign
        fresh messages using the new XMSS tree while strictly obeying persisted
        `_lockStateKey` and round rules until `H` commits.
      - **If `journal.MaxHeight != tip + 1` (`journal.MaxHeight <= tip`, caught-up
@@ -1215,6 +1292,12 @@ private seeds or a recoverable private leaf counter. Presence of an older
        2. **At least 8 verified signers MUST attest `journalIntact == true`**
           (`count(journalIntact == true) >= 8`). Any certificate with fewer than
           8 `journalIntact == true` signers is **consensus-invalid**.
+          *(Out-of-model safety limit: `>= 8` `journalIntact == true` signers
+          guarantees intersection with a pre-stall 17-delegate quorum only under
+          the assumption that those `journalIntact` signers are honest; a
+          scenario combining `>= 1` equivocating intact signer with `>= 10`
+          amnesiac delegates is outside the BFT fault assumption and is not
+          covered by `ResumeHorizonCertificate` safety.)*
        3. Every amnesiac signer (`journalIntact == false`) MUST sign
           `lockedRound = 0` and `lockedHash = 0^32`. Every intact signer
           (`journalIntact == true`) MUST sign its exact durable `_lockStateKey`
@@ -1531,11 +1614,14 @@ consensus block, proposal, vote, or certificate validity**. `HEADER_MINT` and
 historical `ProofOfLock` witnesses are validated strictly against parent
 consensus state and their signing-round context and MUST NOT be rejected because
 a later local `COMMIT` cursor moved ahead or because a different unregistered
-certificate was seen locally on gossip. An inline certificate is valid if and
-only if it satisfies §4.1's parent-state rules (absent from parent `_subtreeCert`,
-`(subRootGeneration, subtreeSeq)` strictly above parent-state `highestSeq` and
-within `MAX_SUBTREE_SEQ_STEP`, and `SHA-256(xmssPubKey)` absent from parent
-`_usedXMSSKey`).
+certificate was seen locally on gossip. An inline certificate is valid in proposal, footer, and block consensus
+validation if and only if it satisfies §4.1's deterministic parent-state
+predicate (absent from parent `_subtreeCert`, `(subRootGeneration, subtreeSeq)`
+strictly above parent-state `highestSeq` and within `MAX_SUBTREE_SEQ_STEP`, and
+`SHA-256(xmssPubKey)` absent from parent `_usedXMSSKey`); the
+`MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2` cap is **gossip and
+local cache admission policy ONLY** and MUST NEVER affect proposal, footer, or
+block validity or introduce arrival-order dependence.
 
 `SlashableLeafReuseProof` contains a certificate and two complete, valid,
 distinct `VOTE_MSG` payloads and signatures with the same `(certID, leafIndex)`.
@@ -1572,11 +1658,15 @@ implied by the current slasher implementation.
 
 Let `H_e = EpochStartHeight(e+1) - 1`. Commit `H_e` through normal XMSS BFT
 first. Only afterwards do epoch `e` delegates broadcast `EPOCH_FINAL` signed by
-the PoP-verified `consensusSubRootPK` frozen in `EpochCommitteeRecord(e)`. Cold
-roots do not substitute for these primary checkpoint signatures. Later key
-rotations must not change the historical checkpoint verification key. Nodes MUST
-preserve the ability to finish the outgoing epoch checkpoint before retiring a
-key.
+each epoch `e` delegate's **`effectiveSubRoot` at signing time** (evaluated
+against the guard frozen in `EpochCommitteeRecord(e)` and the parent state at
+`SubmitEpochCheckpoint` execution height — normally the frozen
+`consensusSubRootPK`, or cutting over to the frozen `backupSubRootPK` when
+`subRootAlgID` was quarantined at a height `H_q` inside epoch `e` or before
+checkpoint submission, §2). Cold roots do not substitute for these primary
+checkpoint signatures. Normal non-quarantine key rotations in later epochs must
+not change the historical checkpoint verification key. Nodes MUST preserve the
+ability to finish the outgoing epoch checkpoint before retiring a key.
 
 This adds zero SLH-DSA work to `H_e`'s 450 ms `CommitTTL` or the `PutPollResult`
 path at `H_e+1`. Obtain `nextEpochCommitteeRoot = SHA-256(canonical_proto(EpochCommitteeRecord(e + 1)))`
@@ -1793,8 +1883,12 @@ snapshot and signing contract:
    - `quarantineAuthKeyHash = keccak256(canonicalPublicKeyBytes)` for active slots
      (`0^32` for inactive slots), where classical public keys use 65-byte uncompressed
      SEC1 encoding and `SLH-DSA-SHA2-192s` / `SLH-DSA-SHAKE-192s` use their canonical
-     48-byte encoding. The installed stage selects one quarantine-authority key per
-     active slot. Stage and complete key bytes MUST be authenticated snapshot metadata;
+     48-byte encoding. At and after `QConDualHeight` (Stage B), each active slot
+     selects that delegate's **`effectiveSubRoot` and its `quarantineAuthAlgId`**
+     (any active, unquarantined `TIER_2_ANCHOR` with
+     `anchorRoles & ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT != 0`, i.e.,
+     `anchorRoles & 0x02`, matching `IIP-67` §5.3(3)). Stage and complete key
+     bytes MUST be authenticated snapshot metadata;
      `validatorSetHash` commits to the selected authority projection and MUST NOT be
      aliased to `nextEpochCommitteeRoot` or a mutable parent-state key lookup. An
      executing attestation MUST additionally reject currently revoked or quarantined
@@ -1802,19 +1896,25 @@ snapshot and signing contract:
      epoch boundary even if the same identities recur. Stage changes affecting this
      profile MUST occur at an epoch boundary.
 
-3. **Stage B+ (`QConDualHeight`) signing (`0x0012` pure FIPS 205).** At and after
-   `QConDualHeight` (Stage B), every epoch snapshot MUST select
-   `quarantineAuthAlgId = 0x0012` (`SLH-DSA-SHA2-192s`) using the delegate's
-   authenticated `consensusSubRootPK` (or an explicitly enrolled dedicated semi-cold
-   `quarantineAuthKey` if configured by a deployment profile that separates online
-   consensus from governance quarantine without altering `D`). Reject `0x0000`
+3. **Stage B+ (`QConDualHeight`) signing (`effectiveSubRoot` anchor with `anchorRoles & 0x02`, pure FIPS 205).**
+   At and after `QConDualHeight` (Stage B), every epoch snapshot MUST select for
+   each active slot its **`effectiveSubRoot` and its corresponding
+   `quarantineAuthAlgId`** — any active, unquarantined `TIER_2_ANCHOR` carrying
+   `anchorRoles & ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT != 0` (`anchorRoles & 0x02`,
+   initially `0x0012` `SLH-DSA-SHA2-192s`, or `0x0022` `SLH-DSA-SHAKE-192s`
+   after backup cutover or governance activation, matching `IIP-67` §5.3(3)
+   rather than hardcoding `0x0012`; or an explicitly enrolled dedicated
+   semi-cold `quarantineAuthKey` under such an active anchor if configured by a
+   deployment profile that separates online consensus from governance quarantine
+   without altering `D`). Reject `0x0000`
    without fallback, including otherwise well-formed attestations created before
    the boundary. Require at least 17 distinct active members of the `17..24`-member
-   snapshot using FIPS 205 **pure** `SLH-DSA-SHA2-192s` over the 32-byte `D`, using
+   snapshot using FIPS 205 **pure** signing under each slot's snapshot-pinned
+   `quarantineAuthAlgId` over the 32-byte `D`, using
    the exact **22-byte** ASCII context `IoTeX-PQ-Quarantine-v1` (outer FIPS 205
    pure-mode framing begins `0x00 || 0x16 || ctx`). Reject hash/prehash mode
    substitutions and consensus XMSS leaf signatures for this backstop.
-   *Key-role note:* using online/HSM `consensusSubRootPK` enables sub-hour emergency
+   *Key-role note:* using online/HSM `effectiveSubRoot` enables sub-hour emergency
    quarantine without assembling 17 air-gapped cold roots, while terminal
    quarantine + per-role anchor survival (§2) prevents a compromised 17/24 sub-root
    coalition from downgrading scheme security; deployments preferring stricter
@@ -1868,22 +1968,29 @@ message ElectionFreezeSigner {
 ```
 
 **Normative rules for `EmergencyElectionFreeze` and `LiftElectionFreeze`:**
-1. **Replay protection, snapshot window, extension preservation, and cumulative duration cap:**
+1. **Normative `PollSnapshotHeight(e)`, replay protection, extension/cooldown inheritance, and cross-episode cumulative cap:**
+   Define **`PollSnapshotHeight(e) = EpochStartHeight(e) - 1`** (the exact
+   terminal block height `H_{e-1}` of epoch `e - 1` for `e >= 2`, and `0` for
+   `e = 1`), i.e., the exact deterministic poll snapshot height consumed at the
+   start of epoch `e`.
    Let `state` be the `ElectionFreezeState` stored under `_electionFreeze = 22`
-   (an absent record has `active = false, freezeNonce = 0`), and let
-   `isCurrentlyFrozen = state.active && currentHeight < state.freezeUntilHeight`.
+   (an absent record has `active = false, freezeNonce = 0, cumulativeFrozenBlocks = 0, lastFreezeEndHeight = 0`),
+   let `isCurrentlyFrozen = state.active && currentHeight < state.freezeUntilHeight`,
+   and let `inCooldown = !isCurrentlyFrozen && state.lastFreezeEndHeight > 0 && currentHeight < state.lastFreezeEndHeight + FREEZE_COOLDOWN`
+   (using checked addition, with **`FREEZE_COOLDOWN = 34,560` blocks** = `24`
+   epochs of unfrozen polls at `1,440` blocks/epoch under `ParamsV1`).
    - In all cases, require `epoch == currentEpoch`, `freezeNonce == state.freezeNonce`,
      `0 < snapshotHeight < currentHeight`, `snapshotHash == GetBlockHash(snapshotHeight)`,
      and `currentHeight < freezeUntilHeight <= currentHeight + MAX_EMERGENCY_FREEZE_BLOCKS`
      (`MAX_EMERGENCY_FREEZE_BLOCKS = 483,840`, ~14 days at 2.5 s/block).
-   - **Initial freeze (`!isCurrentlyFrozen`, setting `H_trig = currentHeight`):**
+   - **Fresh freeze episode outside cooldown (`!isCurrentlyFrozen && !inCooldown`):**
      Require `snapshotHeight` (which sets `preTriggerPollHeight = snapshotHeight`)
-     to equal the **canonical finalized poll snapshot height of EITHER the current
-     epoch (`PollSnapshotHeight(epoch)`) OR the immediately preceding epoch
-     (`PollSnapshotHeight(epoch - 1)`, when `epoch > 1`)**. Arbitrary older poll
-     snapshots MUST be rejected (`ErrGuardMismatch`). Set
-     `effectiveTriggerHeight = currentHeight` and
-     `effectivePreTriggerPollHeight = snapshotHeight`.
+     to equal **`PollSnapshotHeight(epoch)`** OR **`PollSnapshotHeight(epoch - 1)`**
+     (when `epoch > 1`). Arbitrary older poll snapshots MUST be rejected
+     (`ErrGuardMismatch`). Set `effectiveTriggerHeight = currentHeight`,
+     `effectivePreTriggerPollHeight = snapshotHeight`,
+     `newCumulativeFrozenBlocks = freezeUntilHeight - currentHeight`, and
+     `newLastFreezeEndHeight = freezeUntilHeight`.
    - **Active-freeze extension (`isCurrentlyFrozen`):**
      While a freeze is active, accept **ONLY** an extension that:
      (a) **preserves the original `state.triggerHeight` and `state.preTriggerPollHeight`**
@@ -1892,32 +1999,48 @@ message ElectionFreezeSigner {
      `effectiveTriggerHeight = state.triggerHeight` and
      `effectivePreTriggerPollHeight = state.preTriggerPollHeight` immutable), AND
      (b) strictly extends the horizon (`freezeUntilHeight > state.freezeUntilHeight`).
+     Compute `newCumulativeFrozenBlocks = state.cumulativeFrozenBlocks + (freezeUntilHeight - state.freezeUntilHeight)`
+     (checked arithmetic) and `newLastFreezeEndHeight = freezeUntilHeight`.
      Any action attempting to re-anchor `triggerHeight` or `preTriggerPollHeight`
      during an active freeze MUST be rejected (`ErrGuardMismatch`).
+   - **Back-to-back re-trigger within `FREEZE_COOLDOWN` (`inCooldown`):**
+     Any new freeze episode starting before `FREEZE_COOLDOWN` (`24` epochs =
+     `34,560` blocks) of unfrozen polls have elapsed after
+     `state.lastFreezeEndHeight` MUST **inherit `state.cumulativeFrozenBlocks`,
+     `state.preTriggerPollHeight`, and `state.triggerHeight`** (requiring
+     `snapshotHeight == state.preTriggerPollHeight` and
+     `snapshotHash == GetBlockHash(state.preTriggerPollHeight)`, setting
+     `effectiveTriggerHeight = state.triggerHeight` and
+     `effectivePreTriggerPollHeight = state.preTriggerPollHeight`). Compute
+     `newCumulativeFrozenBlocks = state.cumulativeFrozenBlocks + (freezeUntilHeight - currentHeight)`
+     (checked arithmetic) and `newLastFreezeEndHeight = freezeUntilHeight`. This
+     prevents a sub-root coalition from letting a freeze expire (or lifting it)
+     for a short gap and immediately re-triggering to reset the cumulative cap.
    - **Signature verification and 17-cold-root escalation beyond `MAX_EMERGENCY_FREEZE_BLOCKS`:**
      Verify **17 to 24** distinct active members of `EpochCommitteeRecord(epoch)`,
      sorted strictly ascending by `candidateID`, each signing `ELECTION_FREEZE` (§7)
      under FIPS 205 pure context `IoTeX-PQ-Election-Freeze-v1` (27 B) with an
      unquarantined `TIER_2_ANCHOR` key:
-     - When cumulative freeze duration is within the cap
-       (`freezeUntilHeight - effectiveTriggerHeight <= MAX_EMERGENCY_FREEZE_BLOCKS`),
-       each signer MAY use either `signerRole = 0x02` (active `consensusSubRootPK` /
-       `effectiveSubRoot` with `generation == subRootGeneration`) or
-       `signerRole = 0x01` (active `rootPubKey` / `effectiveRoot` with
-       `generation == rootGeneration`).
-     - **Cumulative cap & entrenchment guard:** Whenever cumulative freeze duration
+     - When `newCumulativeFrozenBlocks <= MAX_EMERGENCY_FREEZE_BLOCKS`,
+       each signer MAY use either `signerRole = 0x02` (active `effectiveSubRoot`
+       with `generation == subRootGeneration`) or `signerRole = 0x01` (active
+       `effectiveRoot` with `generation == rootGeneration`).
+     - **Cumulative cap & entrenchment guard:** Once `newCumulativeFrozenBlocks`
        exceeds `MAX_EMERGENCY_FREEZE_BLOCKS`
-       (`freezeUntilHeight - effectiveTriggerHeight > MAX_EMERGENCY_FREEZE_BLOCKS`),
-       the extension **MUST carry at least 17 distinct active committee cold-root
-       signatures (`signerRole = 0x01`, verified against live parent-state
-       `effectiveRoot` and `rootGeneration`)**; any `signerRole = 0x02` sub-root
-       signature MUST be rejected (`ErrGuardScope`).
+       (`newCumulativeFrozenBlocks > MAX_EMERGENCY_FREEZE_BLOCKS`), any further
+       extension or re-trigger within `FREEZE_COOLDOWN` **MUST carry at least 17
+       distinct active committee cold-root signatures (`signerRole = 0x01`,
+       verified against live parent-state `effectiveRoot` and
+       `rootGeneration`)**; any `signerRole = 0x02` sub-root signature MUST be
+       rejected (`ErrGuardScope`).
 2. **State transition on `EmergencyElectionFreeze`:** Writes `ElectionFreezeState`
    under `_electionFreeze = 22` with `active = true`,
    `triggerHeight = effectiveTriggerHeight`,
    `preTriggerPollHeight = effectivePreTriggerPollHeight`, `freezeUntilHeight`,
-   `frozenEpoch = epoch`, `reasonHash`, and **`freezeNonce = state.freezeNonce + 1`**
-   (monotonic across episodes; never reset on expiry or lift).
+   `frozenEpoch = epoch`, `reasonHash`, **`freezeNonce = state.freezeNonce + 1`**
+   (monotonic across episodes; never reset on expiry or lift),
+   **`cumulativeFrozenBlocks = newCumulativeFrozenBlocks`**, and
+   **`lastFreezeEndHeight = newLastFreezeEndHeight`**.
 3. **Deterministic delegate selection from `triggerHeight + 1` until `freezeUntilHeight`
    (or until lifted via `LiftElectionFreeze` or an `IIP-64 §6.2` emergency hold fork):**
    - Anchor baseline candidates and election vote weights to the finalized
@@ -1953,11 +2076,17 @@ message ElectionFreezeSigner {
    FIPS 205 pure context `IoTeX-PQ-Election-Lift-v1` (25 B) with
    `signerRole ∈ {0x01, 0x02}` (matching live parent-state `rootGeneration` /
    `subRootGeneration` and unquarantined `TIER_2_ANCHOR` authority). On success,
+   let `unused = state.freezeUntilHeight - currentHeight`, update
+   `state.cumulativeFrozenBlocks = (state.cumulativeFrozenBlocks > unused ? state.cumulativeFrozenBlocks - unused : 0)`,
    set `state.active = false`, `state.freezeUntilHeight = currentHeight`,
+   `state.lastFreezeEndHeight = currentHeight`,
    `state.reasonHash = reasonHash`, increment `state.freezeNonce = state.freezeNonce + 1`,
    and emit `ElectionFreezeLifted`. Once lifted (or once `currentHeight >= freezeUntilHeight`
    or `IIP-64 §6.2`'s emergency account hold takes effect), normal poll
-   calculation resumes from the next block while retaining `state.freezeNonce`.
+   calculation resumes from the next block while retaining `state.freezeNonce`,
+   `state.cumulativeFrozenBlocks`, and `state.lastFreezeEndHeight` (so any
+   re-trigger within `FREEZE_COOLDOWN` inherits the cumulative budget and
+   original `preTriggerPollHeight`).
 
 ### 7. Signed transcripts
 
@@ -2005,9 +2134,11 @@ vector before activation; neither the Mainnet nor Testnet genesis is implied.
 
 `QUARANTINE` signs the exact 32-byte `D` (`quarantineDigest`) specified in §6.1 and
 IIP-67 §5.3 (`IoTeX-IIP67-Quarantine-v3`). At and after `QConDualHeight` (Stage B),
-each delegate signs using its snapshot-pinned `consensusSubRootPK` (`0x0012`) with
-`IoTeX-PQ-Quarantine-v1` (22 B); strictly before `QConDualHeight`, the snapshot sets
-`0x0000` and enforces the §6.1 EIP-191 transitional profile.
+each delegate signs using its snapshot-pinned `effectiveSubRoot` and
+`quarantineAuthAlgId` (an active `TIER_2_ANCHOR` with `anchorRoles & 0x02`,
+initially `0x0012`) with `IoTeX-PQ-Quarantine-v1` (22 B); strictly before
+`QConDualHeight`, the snapshot sets `0x0000` and enforces the §6.1 EIP-191
+transitional profile.
 
 ```
 CAND_CALL = qconDomain(32) || candidateID(20) || owner(20)
@@ -2171,7 +2302,7 @@ E = TLS.ExportKeyingMaterial("EXPORTER-iotex-p2p-pq-v1", bindingCtx, 32)
      incoming next-epoch delegates to pre-connect across epoch boundaries without
      causing an epoch-boundary re-handshake storm.
    - **Validator direct / statically pinned mode:** `algID` is an active
-     `TIER_2_ANCHOR` `ROLE_SUBROOT_CHECKPOINT_P2P` scheme (`0x0012`
+     `TIER_2_ANCHOR` `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` (`0x02`) scheme (`0x0012`
      `SLH-DSA-SHA2-192s`, or `0x0022` once activated), `pubKey` (48 B) is either
      the candidate's active `effectiveSubRoot` or an explicit static entry in
      `staticPinnedPQPeers` (never TOFU), signing the 32-byte `E` with FIPS 205
@@ -2230,7 +2361,9 @@ E = TLS.ExportKeyingMaterial("EXPORTER-iotex-p2p-pq-v1", bindingCtx, 32)
      is revoked/quarantined, or the peer leaves the top `36 + K` + active
      committee set. Within that `<= 1`-epoch window, a reconnect over a fresh
      `X25519MLKEM768` TLS 1.3 handshake (`E_new`) MAY send `PQAuthFrame` with
-     `algID = 0xFFFF0001` (`P2P_REAUTH_HMAC_SHA256`), `pubKey = ticketID(32)`,
+     `algID = 0xFF01` (`P2P_REAUTH_HMAC_SHA256`, transport-local `uint16 <= 65535`,
+     strictly rejected in all on-chain `CipherRegistry` and consensus contexts),
+     `pubKey = ticketID(32)`,
      and `sig = HMAC-SHA256(K_reauth, "IoTeX-P2P-PSK-Reauth-v1" || bytes(role) || E_new)`
      (initiator-first, verified before responder replies), completing mutual
      re-authentication with **zero `SLH-DSA` signing and zero P2P XMSS leaf burn**.
@@ -2239,8 +2372,10 @@ E = TLS.ExportKeyingMaterial("EXPORTER-iotex-p2p-pq-v1", bindingCtx, 32)
    - Enforce pre-authentication per-IP and per-peer connection quotas, a
      `10–15 s` mutual-auth handshake timeout, bounded message sizes, certificate
      revocation closing or re-authenticating affected live sessions, and the
-     **`MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2`** gossip/cache cap
-     on unregistered inline `SubtreeCert`s (§4.1) so Byzantine delegates cannot
+     **`MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH = 2`** gossip and
+     local cache admission cap on unregistered inline `SubtreeCert`s (§4.1;
+     strictly relay/cache admission policy, never consensus proposal/footer/block
+     validity) so Byzantine delegates cannot
      flood peers with unbounded fresh `SubtreeCert` verifications.
 
 Rate limits on announcements are relay policy and MUST allow recovery requests;
@@ -2260,15 +2395,17 @@ well as the direct validator mesh.
 | `MAX_CHECKPOINT_TX_SIZE` | 400,000 bytes (`SubmitEpochCheckpoint`, `EmergencyElectionFreeze`, `LiftElectionFreeze`, `SubmitResumeHorizon`) |
 | `MAX_QCAND_VERIFICATIONS_PER_BLOCK` | 32 action verifications |
 | `MAX_INLINE_CERTS_PER_BLOCK` | 24 distinct new certificates |
-| `MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH` | 2 unregistered inline certificates per `(candidateID, epoch)` |
+| `MAX_UNREGISTERED_INLINE_CERTS_PER_CANDIDATE_EPOCH` | 2 unregistered inline certificates per `(candidateID, epoch)` (gossip and local cache admission policy only; never consensus validity, §4.1) |
 | `MAX_CHECKPOINTS_PER_BLOCK` | 1, with at most 24 signatures (`SubmitEpochCheckpoint`) |
 | `MAX_FREEZE_ACTIONS_PER_BLOCK` | 1, with at most 24 signatures (`EmergencyElectionFreeze` / `LiftElectionFreeze`) |
 | `MAX_RESUME_HORIZONS_PER_BLOCK` | 1, with at most 24 signatures (`SubmitResumeHorizon`) |
 | `QCON_RANK_WINDOW_SLACK` (`K`) | 12 (vote-ranked top `36 + 12 = 48` eligibility window, §1) |
+| `MIN_GUARDED_VOTE_BPS` | 6,700 bps (`67.00%` of active top-36 vote weight in `IIP-65` guarded buckets / protected self-stake at Stage C `H_sched`, §1) |
 | `MAX_SUBTREE_EPOCHS` | 8 |
 | `MAX_SUBTREE_SEQ_STEP` | 65,536 (`2^16`) |
 | `CHECKPOINT_FALLBACK_DELAY` | 720 blocks (`~30 min` after `H_e + 2`) |
 | `MAX_EMERGENCY_FREEZE_BLOCKS` | 483,840 blocks (`~14 days` at 2.5 s/block) |
+| `FREEZE_COOLDOWN` | 34,560 blocks (`24` epochs of unfrozen polls at `1,440` blocks/epoch; §6.2) |
 | `FINALITY_RETENTION_EPOCHS` | 720 |
 | `QCON_MAX_DEADLINE_WINDOW` | 100,800 blocks |
 
@@ -2479,8 +2616,13 @@ The implementation release MUST publish and pass:
 * Every operation (`ops 1–11`) and legacy escape hatch, including ownership
   transfer of a legacy empty-`Identifier` candidate, both deactivation phases,
   issuer-only `PUBLISH_SUBTREE_CERT` (`op = 7`, `k = 1`, no cold-root `CAND_CALL`
-  and no `guard.nonce` increment), `SET_BACKUP_KEYS` (`op = 11`) with distinct
-  backup-anchor PoPs and automatic `H + 1` post-quarantine cutover (§2),
+  and no `guard.nonce` increment, advancing `highestSubtreeSeq`, including
+  standby certificates signed by `backupSubRoot`/`backupRoot` that remain
+  unusable for votes until post-quarantine cutover), `SET_BACKUP_KEYS` (`op = 11`)
+  with distinct backup-anchor PoPs, automatic `H_q + 1` post-quarantine cutover
+  across consensus, `EPOCH_FINAL`, and `validatorSetHash` (§2, §6, §6.1), and
+  backup-key promotion via `ROTATE_ROOT` / `TRANSFER_OWNERSHIP` /
+  `SET_CONSENSUS_SUBROOT` clearing the backup slot without self-collision,
   candidate-owned retired `OpReleaseSelfStake` (`0..3`), third-party endorsed
   self-stake without consent (`IntentToRevoke`/`Revoke` preserved) and with
   explicit `IIP-65` `BucketGuard` + `ENDORSER_CONSENT` (candidate
@@ -2501,7 +2643,8 @@ The implementation release MUST publish and pass:
   `BlockHeader` fields `4/5` dispatch, `COINBASE`, rewards and productivity
   identity across ownership changes.
 * Restart Mode (i) (`tip + 1 == MaxHeight` intact journal + lock recovery with
-  idempotent retransmission `<= MaxRound` and fresh `> MaxRound`, mandatory
+  idempotent retransmission `<= MaxRound` and fresh signing only for
+  `r > max(journal.MaxRound, currentRound) + _abstainRounds`, mandatory
   `tip + 1` abstention up to `currentRound + _abstainRounds` whenever
   `journal.MaxHeight != tip + 1`, and rolled-back journal detection scanning
   committed footers/headers above `journal.MaxHeight` into Mode ii), Mode (ii)
@@ -2531,15 +2674,21 @@ The implementation release MUST publish and pass:
   readiness filter proving low-stake ready Sybils outside top `48` never enter
   the committee (leaving unready incumbent slots empty), activation gate
   deterministic postponement when `< 24` ready seats exist in the window at
-  `H_sched`, degraded committee (`17..24` active seats, fixed quorum `17`,
-  byte-identical 24-slot `validatorSetHash` shared with `IIP-67` §5.3),
+  `H_sched` (or when Stage C guarded top-36 voting power is below
+  `MIN_GUARDED_VOTE_BPS = 6700`), degraded committee (`17..24` active seats,
+  fixed quorum `17`, byte-identical 24-slot `validatorSetHash` selecting each
+  slot's `effectiveSubRoot` and `quarantineAuthAlgId` with `anchorRoles & 0x02`
+  shared with `IIP-67` §5.3),
   `EmergencyElectionFreeze` (`freezeNonce` replay rejection, active-freeze
-  extension preserving `triggerHeight`/`preTriggerPollHeight`, current/previous
-  epoch poll snapshot bound, 17-cold-root escalation beyond
-  `MAX_EMERGENCY_FREEZE_BLOCKS`, ignoring unguarded `Unstake`/`Withdraw`/`TransferStake`
-  while admitting pre-trigger `firstBoundHeight < triggerHeight` PQ-guarded
-  updates) plus 17-signer `LiftElectionFreeze`, and per-role `CipherRegistry`
-  quarantine anchor survival checks.
+  extension preserving `triggerHeight`/`preTriggerPollHeight`, normative
+  `PollSnapshotHeight(e)` bound, cross-episode `cumulativeFrozenBlocks` and
+  `lastFreezeEndHeight` inheritance within `FREEZE_COOLDOWN`, 17-cold-root
+  escalation beyond `MAX_EMERGENCY_FREEZE_BLOCKS`, ignoring unguarded
+  `Unstake`/`Withdraw`/`TransferStake` while admitting pre-trigger
+  `firstBoundHeight < triggerHeight` PQ-guarded updates) plus 17-signer
+  `LiftElectionFreeze`, and per-role `CipherRegistry` quarantine anchor
+  survival checks (`ANCHOR_ROLE_CONSENSUS_VOTE = 0x01`,
+  `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT = 0x02`, `ANCHOR_ROLE_COLD_ROOT = 0x04`).
 * Full-handler gas, synchronous **`eManagerDB` pre-sign journal `fsync`
   tail-latency gate** (measured under concurrent block/state I/O on target NVMe
   validator storage, requiring `p99.9 < 25 ms` and `p99.99 < 80 ms` so 3
@@ -2554,7 +2703,9 @@ The implementation release MUST publish and pass:
   backoff + P2P XMSS leaf budget + `<= 1`-epoch 256-bit exporter-PSK re-auth,
   Stage B+ TOFU rejection, top `36 + K` pre-connection, `PEER_CERT` `-v2`
   `transportPubKey` equality enforcement, `<= 2` unregistered inline certs per
-  candidate/epoch, WireGuard 256-bit PSK tunnel rejection), Stage-B
+  candidate/epoch enforced strictly as gossip/cache admission policy (never
+  causing arrival-order divergence in proposal/footer/block validation),
+  WireGuard 256-bit PSK tunnel rejection), Stage-B
   `QConDualHeight` rejection of `0x0000` classical quarantine backstop
   signatures, and an external cryptographic and consensus review.
 
@@ -2597,17 +2748,19 @@ ECDSA escape hatch. Following a sudden classical break, unmigrated ECDSA stake
 remains exposed; `EmergencyElectionFreeze` gives the incumbent 17/24 committee
 an immediate single-block freeze against post-break election capture (bounded by
 `freezeNonce`, immutable `triggerHeight`/`preTriggerPollHeight`, immutable
-`firstBoundHeight`, a 17-cold-root cap beyond `MAX_EMERGENCY_FREEZE_BLOCKS`, and
-`LiftElectionFreeze`) while `IIP-64 §6.2` prepares the ecosystem hold. An online
+`firstBoundHeight`, cross-episode `FREEZE_COOLDOWN` cumulative accounting with a
+17-cold-root cap beyond `MAX_EMERGENCY_FREEZE_BLOCKS`, and `LiftElectionFreeze`)
+while `IIP-64 §6.2` prepares the ecosystem hold. An online
 sub-root compromise permits consensus forgery and `subtreeSeq` exhaustion inside
 the compromised `subRootGeneration` until revoked, so `(subRootGeneration, subtreeSeq)`
 ordering resets sequence space on `SET_CONSENSUS_SUBROOT`
 (`MAX_SUBTREE_SEQ_STEP = 65,536`), and sub-roots never confer candidate-management
-grants. Pre-authorized backup anchors (`SET_BACKUP_KEYS` `op = 11`) enable
-deterministic `H + 1` post-quarantine cutover without falling back to classical
-keys, while `IIP-67` §5.3 restricts `TIER_2_ANCHOR` quarantine strictly to
-`SCHEME_WIDE` cryptographic evidence or hard fork and enforces per-role anchor
-survival (§2).
+grants. Pre-authorized backup anchors (`SET_BACKUP_KEYS` `op = 11` and standby
+`op = 7` certificates) enable deterministic `H_q + 1` post-quarantine cutover
+across consensus, `EPOCH_FINAL`, and `validatorSetHash` without falling back to
+classical keys; under `ParamsV1`, `TIER_2_ANCHOR` quarantine occurs via hard
+fork (delegate canaries do not apply to `TIER_2_ANCHOR`), and `IIP-67` §5.3
+enforces per-role anchor survival (§2).
 
 A compromised or cloned XMSS signer can reuse leaves. Immediate local
 blacklisting limits further use, strict unique `(height, round, msgKind, timestampNano)`
@@ -2626,17 +2779,25 @@ state proofs; archival nodes remain necessary.
 *(Non-normative planning guidance; calendar targets do not alter consensus rules
 or fork-height prerequisites in §1.)*
 
-Within IoTeX's phased post-quantum migration planning (targeted across Q4 2026 –
-Q1 2027), `IIP-66` Stage A (`QConGuardHeight`) and Stage B (`QConDualHeight`,
-hybrid `ECDSA ∧ XMSS`) target initial mainnet deployment once `>= 28` candidates
-within the top `36 + K` rank window have bound guards/sub-roots and §11
-calibration gates pass, followed by `IIP-67` (`BunkerNet` proving ground &
-Mainnet `CipherRegistry` at `BunkerEvolutionHeight`), `IIP-65` (`QSBHeight` &
-`QSBHarmonizeHeight`) / `IIP-68` bounty buckets, `IIP-64` (`Type 0x05` /
-`PQKeyRegistry` accounts & §6.2 emergency hold readiness), and finally `IIP-66`
-Stage C (`QConPureHeight`, pure-hash consensus) once live `CipherRegistry`,
-pre-authorized backup anchors, and full committee readiness are verified. Any
-stage whose §1 prerequisites or §11 verification/benchmark gates remain
+Within IoTeX's four-phase post-quantum migration roadmap:
+- **Phase I:** `IIP-65` Stage 1 (`QSBHeight`, standalone Class B bucket guards
+  and `_anchorRing`) alongside `IIP-66` Stage A (`QConGuardHeight`) and Stage B
+  (`QConDualHeight`, hybrid `ECDSA ∧ XMSS`) once `>= 28` candidates within the
+  top `36 + K` rank window have bound guards/sub-roots and §11 calibration
+  gates pass.
+- **Phase II:** `IIP-67` `BunkerNet` proving ground and Mainnet `CipherRegistry`
+  deployment (`BunkerEvolutionHeight`).
+- **Phase III / IV:** Bunker Mode, `IIP-64` (`Type 0x05` / `PQKeyRegistry`
+  accounts and §6.2 emergency-hold readiness), and `IIP-65` Stage 2
+  (`QSBHarmonizeHeight`, Class A vaults and `ParamsV2` harmonization) alongside
+  `IIP-68` bounty buckets.
+- **Post-sprint:** `IIP-66` Stage C (`QConPureHeight`, pure-hash consensus)
+  activates once live `CipherRegistry`, pre-authorized backup anchors, full
+  committee readiness, and the normative `MIN_GUARDED_VOTE_BPS` (`>= 6700` bps
+  of active top-36 vote weight in `IIP-65` guarded buckets) readiness gate (§1)
+  are verified on-chain.
+
+Any stage whose §1 prerequisites or §11 verification/benchmark gates remain
 incomplete MUST defer activation rather than weakening security boundaries.
 
 ## Implementation
@@ -2646,12 +2807,42 @@ serialization and producer/system-action resolution, Roll-DPoS
 proposals/endorsement manager, non-stateful footer finalization,
 rewarding/slashing identity, Erigon storage registration, incremental `SMT-256`
 state commitment, `IIP-59` execution adapters, and validator transport
-(`/iotex-pqtls/1.0.0`). No claim is made that every Draft 5 change is active on
+(`/iotex-pqtls/1.0.0`). No claim is made that every Draft 6 change is active on
 mainnet. Baseline references inspect public `iotexproject/iotex-core`
 (`cf4bdf2aa810623532b6e3c9e8f03bbdc488f415`), `iotexproject/iotex-proto`
 (`pqai` `e2cdc50`), and `iotexproject/go-p2p`.
 
 ## Revision History
+
+**Draft 6 (2026-12-11)** resolves follow-up verification findings: adds
+`uint64 highestSubtreeSeq = 18` to `CandidateGuardRecord` and restricts the
+2-unregistered-inline-cert cap per `(candidateID, epoch)` strictly to gossip
+and local cache admission policy (proposal, footer, and block validation depend
+solely on the §4.1 parent-state predicate); makes backup sub-root cutover fully
+reachable by accepting standby certificates signed by `backupSubRoot`/`backupRoot`
+in `op = 7` (unusable for votes until post-quarantine cutover), generalizing
+Stage B+ `validatorSetHash` snapshots to each active slot's `effectiveSubRoot`
+and `quarantineAuthAlgId` (`anchorRoles & 0x02`), and signing `EPOCH_FINAL`
+with `effectiveSubRoot` at signing time; adds `cumulativeFrozenBlocks`,
+`lastFreezeEndHeight`, `FREEZE_COOLDOWN` (`24` epochs = `34,560` blocks), and
+normative `PollSnapshotHeight(e)` to `EmergencyElectionFreeze` so the
+17-cold-root cumulative cap survives back-to-back episodes; clarifies that
+under `ParamsV1`, `TIER_2_ANCHOR` quarantine occurs via hard fork (delegate
+canaries do not apply to `TIER_2_ANCHOR`); adds the normative Stage C
+`MIN_GUARDED_VOTE_BPS` (`>= 6700` bps) guarded voting-power readiness gate and
+aligns the Informative Rollout Notes with the four-phase rollout order; updates
+the §3.1 unified allocation table (`_anchorRing` at tag `13` from `QSBHeight`,
+`IIP-65` Stage 2 `ReceiptStatus` `225–240` with `ErrQuarantineFrozenClassicalOwner`
+and `ErrOwnerIsPQOnly`, and `0x650002` `QSBContextPrecompile`); tightens Mode (i)
+fresh signing at `MaxHeight == tip + 1` to
+`r > max(journal.MaxRound, currentRound) + _abstainRounds`; documents the
+out-of-model limit for 8 `journalIntact` signers in Mode (ii); aligns anchor
+role constant names and bit values identically with `IIP-67`
+(`ANCHOR_ROLE_CONSENSUS_VOTE = 0x01`, `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT = 0x02`,
+`ANCHOR_ROLE_COLD_ROOT = 0x04`); clears promoted backup slots atomically during
+`ROTATE_ROOT` / `TRANSFER_OWNERSHIP` / `SET_CONSENSUS_SUBROOT` without
+violating pairwise key distinctness; and brings the P2P re-auth transport
+`algID` (`0xFF01`) within `uint16` (`<= 65535`).
 
 **Draft 5 (2026-12-11)** resolves Round 1 adversarial audit findings: makes
 certificate and inline-cert validity depend exclusively on parent consensus state
