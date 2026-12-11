@@ -7,7 +7,7 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-12-04
-Revised: 2026-12-09 (Draft 5)
+Revised: 2026-12-11 (Draft 6)
 Requires: 64, 65, 66
 ```
 
@@ -65,7 +65,10 @@ interlocking components:
   governed pluggable schemes, `0x8000..0xFFFF` permissionless `BunkerNet` arena
   schemes) backed by deterministic, instruction-metered `RV64IM` bytecode at
   sandbox precompile `0x67000C`, plus the reference `PluggableCipherAccount`
-  smart-account profile (§3.4) with normative stateful/OTS key-burn protection.
+  smart-account profile (§3.4) with normative stateful/OTS key-burn protection,
+  and an on-chain PubKey-ID cache (§3.5) that lets large-key, compact-signature
+  schemes (e.g., UOV, MAYO) be registered once and referenced by a deterministic
+  32-byte `keyId`.
 * **Permissionless Bounty Vaults (§4):** Defines `BountyVaultRegistry` with
   cryptanalytic games (`SIG_EUF_CMA`, `HASH_COLLISION`, legacy
   `HASH_SECOND_PREIMAGE`, and `CANONICAL_PREIMAGE`) plus delegate canaries, on-chain positive/negative creation self-tests to
@@ -175,6 +178,12 @@ interpreted as described in RFC 2119.
 | `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` | `1 << 1` (`0x02`) | Per-role `TIER_2_ANCHOR` floor bit for online sub-root, epoch checkpoints, P2P auth, and Stage B+ quarantine (e.g., `0x0012`) |
 | `ANCHOR_ROLE_COLD_ROOT` | `1 << 2` (`0x04`) | Per-role `TIER_2_ANCHOR` floor bit for offline cold-root custody (e.g., `0x0012`) |
 | `GRADUATION_MIN_BLOCKS` | `6,220,800` (~180 days) | Minimum cumulative unbroken qualified survival before `COMBINER_ONLY` (and additional `ACTIVE`) eligibility |
+| `PUBKEY_DOMAIN_TAG` | `"IOTEX_BUNKERNET_PUBKEY_V1"` | ASCII domain separator of the PubKey-ID cache identifier (§3.5) |
+| `MAX_PUBKEY_BYTES` | `131,072` (128 KiB) | Maximum public key length accepted by `registerPubKey` (equal to `MAX_MODULE_BYTES`) |
+| `G_PUBKEY_REGISTER_BASE` | `20,000` gas | Fresh-registration charge for the cache metadata word |
+| `G_PUBKEY_STORE_BYTE` | `200` gas / byte | Linear storage charge per stored key byte on fresh registration (EVM code-deposit parity) |
+| `G_PUBKEY_LOAD_BASE` | `2,100` gas | Per-lookup charge for reading a cache entry's metadata |
+| `G_PUBKEY_LOAD_WORD` | `100` gas / 32 bytes | Per-word charge for loading cached key material |
 
 EVM contracts and Type `0x05` / SelfTest / Commit / Quarantine transcripts MUST
 bind `uint64_be(evmChainId)` (`4691`); native `iotex-core` `IIP-65` / `IIP-66`
@@ -385,6 +394,14 @@ interface ICipherRegistry {
 
     event CriticalAnchorBreakAlert(uint16 indexed schemeId);
 
+    /// @notice Emitted once, on the first registration of a cached public key (§3.5).
+    event PubKeyRegistered(
+        bytes32 indexed keyId,
+        uint16 indexed schemeId,
+        address indexed registrant,
+        uint32 pubKeyLength
+    );
+
     /// @notice Permissionless registration in 0x8000..0xFFFF (enabled on BunkerNet; reverts on Mainnet).
     function registerArenaScheme(
         SchemeKind kind,
@@ -435,6 +452,15 @@ interface ICipherRegistry {
     function finalizedBlock() external view returns (uint64);
     function getScheme(uint16 schemeId) external view returns (SchemeRecord memory);
     function getModuleCode(uint16 schemeId) external view returns (bytes memory);
+
+    // On-chain PubKey-ID cache (§3.5).
+    function registerPubKey(uint16 schemeId, bytes calldata pubKey) external returns (bytes32 keyId);
+    function getPubKey(bytes32 keyId) external view returns (uint16 schemeId, bytes memory pubKey);
+    function getPubKeyInfo(bytes32 keyId)
+        external
+        view
+        returns (uint16 schemeId, uint32 pubKeyLength, uint64 registeredBlock);
+    function verifyByKeyId(bytes32 keyId, bytes32 msgHash, bytes calldata sig) external view returns (bool);
 }
 ```
 
@@ -480,6 +506,10 @@ downstream contracts, `IIP-67` defines a reference smart-account profile
      (`0x0100..0xFFFF`) through **`0x670001` -> `0x67000C` (`RV64IM` sandbox)**.
      Standard Solidity contracts, tokens, and dApps therefore remain **100%
      signature-scheme agnostic**.
+   * Accounts MAY instead bind a registered PubKey-ID cache entry
+     (`activeKeyId`, **keyId-reference mode**, §3.5.5), in which case the
+     account stores only the 32-byte `keyId` and verifies through
+     `CipherRegistry.verifyByKeyId`; inline mode is unchanged.
 2. **Normative Stateful & One-Time Signature (OTS) Key-Burn Protection:**
    * Candidate ciphers registered on `BunkerNet` frequently include **One-Time
      Signature (OTS)** constructions (e.g., Lamport, Winternitz `WOTS` /
@@ -504,6 +534,179 @@ downstream contracts, `IIP-67` defines a reference smart-account profile
      reusable `ERC-1271` signing under the active OTS key unless the signing
      wallet enforces strict offline key burn or delegates `ERC-1271` to a
      distinct stateless or multi-use key.
+
+#### 3.5 On-Chain PubKey-ID Cache
+
+Several post-quantum signature families pair compact signatures with large
+public keys: compressed UOV (`uov-Ip-pkc`, a 43,576-byte public key with a
+128-byte signature), MAYO (roughly 1.4–5.6 KB public keys with 0.2–1 KB
+signatures), and other large-key multivariate and lattice constructions.
+Resending such a key with every authorization dominates transaction size and
+cost. `CipherRegistry` (`0x670001`) therefore provides a content-addressed,
+write-once **PubKey-ID cache**. A key is registered once under a deterministic
+32-byte `keyId`. Later verification and smart-account authorization carry only
+the `keyId` and the compact signature.
+
+##### 3.5.1 Identifier
+
+```
+keyId = keccak256(abi.encodePacked(PUBKEY_DOMAIN_TAG, uint16 schemeId, bytes pubKey))
+      = keccak256("IOTEX_BUNKERNET_PUBKEY_V1" || uint16_be(schemeId) || pubKey)
+```
+
+`keyId` binds the scheme and every key byte, so one key registered under two
+schemes yields two distinct entries. The identifier carries no chain ID. Each
+network's registry is an independent instance, and identical
+`(schemeId, pubKey)` pairs have the same `keyId` on every network.
+
+##### 3.5.2 `registerPubKey`
+
+`registerPubKey(schemeId, pubKey)` MUST:
+
+1. Reject nonzero call value and state-changing invocation under `STATICCALL`,
+   like every other non-view `CipherRegistry` method.
+2. Reject `len(pubKey) == 0` and `len(pubKey) > MAX_PUBKEY_BYTES`.
+3. Reject unless `schemeId` resolves to a registered `SIGNATURE` scheme whose
+   tier is not `TIER_3_QUARANTINED` and
+   `pubKeyMinBytes <= len(pubKey) <= pubKeyMaxBytes`.
+4. Compute `keyId` per §3.5.1. If the entry already exists, return `keyId`
+   with no state change and no event. Re-registration is idempotent and
+   permitted for any caller.
+5. Otherwise, store `(schemeId, len(pubKey), registeredBlock = block.number,
+   pubKey)` and emit `PubKeyRegistered(keyId, schemeId, msg.sender,
+   len(pubKey))`. The registrant gains no rights over the entry.
+
+Entries are immutable and are never modified or deleted. Quarantining the bound
+scheme keeps the entry readable but disables `verifyByKeyId` (§3.5.4).
+
+`getPubKey(keyId)` returns `(schemeId, pubKey)` and `getPubKeyInfo(keyId)`
+returns `(schemeId, pubKeyLength, registeredBlock)`. Both MUST revert for an
+unknown `keyId`, and both MUST fail closed on malformed stored metadata or on a
+stored length that disagrees with the metadata.
+
+*Reference storage layout (informative):* the metadata word lives at
+`keccak256("bn:pk:meta:" || keyId)` and encodes
+`0x01 || uint16 schemeId || uint32 length || uint64 registeredBlock || 17 zero
+bytes`. The key bytes are stored as length-prefixed 32-byte chunks. The length
+lives at `K = keccak256("bn:pk:data:" || keyId)` and chunk `i` lives at
+`keccak256(K || uint64_be(i))`.
+
+##### 3.5.3 Gas Schedule
+
+Let `G_CALL = 30,000 + 16 * len(input)` for state-changing methods and
+`5,000 + 16 * len(input)` for view methods. This is the uniform per-call base
+charge of `0x670001`. Let `words(n) = ceil(n / 32)`. Gas is determined before
+execution from the current state:
+
+| Method | Required gas |
+| :--- | :--- |
+| `registerPubKey` (fresh `keyId`) | `G_CALL + G_PUBKEY_REGISTER_BASE + G_PUBKEY_STORE_BYTE * len(pubKey)` |
+| `registerPubKey` (existing `keyId`) | `G_CALL + G_PUBKEY_LOAD_BASE` |
+| `getPubKey` | `G_CALL + G_PUBKEY_LOAD_BASE + G_PUBKEY_LOAD_WORD * words(len)` |
+| `getPubKeyInfo` | `G_CALL + G_PUBKEY_LOAD_BASE` |
+| `verifyByKeyId` | `G_CALL + G_PUBKEY_LOAD_BASE + G_PUBKEY_LOAD_WORD * words(len) + V` |
+
+`len` is the registered key length, or `0` for an unknown `keyId`. The storage
+charge applies whenever the `keyId` is absent, including inputs that are later
+rejected. This prices oversized or invalid submissions at their full storage
+cost, so they cannot serve as a cheap denial-of-service vector. `V` is exactly
+the verification gas that `0x64000B` meters for the same
+`(schemeId, pubKey, msgHash, sig)`: the native fast-path fixed cost, or the
+`RV64IM` sandbox gas (setup plus instructions, capped by `maxVerifyGas` and the
+network cap). `V` is drawn from the same aggregate `MAX_SANDBOX_GAS_PER_BLOCK`
+budget and is debited once across gas estimation and execution. If the
+`keyId` is unknown or the bound record is unusable, `V = G_RV_BASE`.
+
+A fresh 128 KiB registration therefore costs about 28.4M gas of registry
+execution gas, and a 43,576-byte compressed UOV key costs about 9.5M. Both
+figures exclude transaction intrinsic and calldata gas, and both are paid once.
+Loading that UOV key later costs `2,100 + 1,362 * 100 = 138,300` gas, and the
+transaction carries 32 bytes instead of 43,576. `MAX_PUBKEY_BYTES` is a
+consensus ceiling. Network transaction-payload limits, such as IoTeX's 48 KiB
+execution-data cap, can bound direct registration from an externally owned
+account below that ceiling. A chunked multi-transaction upload path is out of
+scope for this revision.
+
+##### 3.5.4 `verifyByKeyId`
+
+`verifyByKeyId(keyId, msgHash, sig)` loads the cached `(schemeId, pubKey)` and
+verifies `sig` over the 32-byte `msgHash`, passed exactly as the `0x64000B`
+message field. It MUST:
+
+* revert for an unknown `keyId`;
+* revert if the bound scheme is missing, is not `SIGNATURE`, is
+  `TIER_3_QUARANTINED`, or if `len(pubKey)` or `len(sig)` (including an empty
+  `sig`) lies outside the scheme's registered bounds;
+* revert on a sandbox trap or call-gas exhaustion;
+* otherwise return `true` or `false` as the verifier decides, without reverting
+  for a well-formed invalid signature.
+
+The result and the verification gas MUST equal those of `0x64000B` on the
+inline `(schemeId, pubKey, msgHash, sig)`. The only difference is that the key
+does not travel in the `0x64000B` frame and so is not bound by that frame's
+two-byte length field. `verifyByKeyId` adds no verifier and lifts no verifier
+limit. A cached key is verifiable only when its bound scheme's registered bounds
+and execution engine accept it. In particular, sandbox ABI version 1 bounds
+VERIFY framing to `MAX_SANDBOX_INPUT_BYTES`, so `RV64IM` modules can verify keys
+up to roughly 12 KiB (e.g., MAYO). Larger keys, such as compressed UOV, require
+either a native fast-path `schemeId` whose record admits them or a future
+sandbox ABI revision with a dedicated key window. The cache is the shared
+storage and reference layer for both.
+
+##### 3.5.5 `PluggableCipherAccount` keyId-Reference Mode
+
+The reference account (§3.4) supports binding a cached key instead of an inline
+key:
+
+1. **Storage:** `bytes32 activeKeyId` is appended after `activePubKey`, and
+   all existing slots are unchanged. A nonzero `activeKeyId` selects keyId mode,
+   with `activePubKey` empty. A zero `activeKeyId` selects inline mode.
+2. **Initialization:** `initializeWithKeyId(bytes32 keyId, uint16
+   recoverySchemeId, bytes32 recoveryPubKeyHash)` uses the same authorization
+   as `initialize`: the factory, or the account itself for `EIP-7702`
+   self-delegation. The account resolves `schemeId` via `getPubKeyInfo`. An
+   unknown `keyId` reverts with `unregistered keyId`. The bound scheme MUST be
+   a usable signature scheme: kind `SIGNATURE`, not `UNREGISTERED` or
+   `QUARANTINED`,
+   `0 < pubKeyMinBytes <= pubKeyMaxBytes <= MAX_PUBKEY_BYTES`, and
+   `0 < sigMaxBytes <= 65535`. The cached length MUST lie within the bounds.
+   `activeSchemeId` is set to the bound scheme, and the account emits
+   `AccountInitializedWithKeyId(activeSchemeId, activeKeyId, recoverySchemeId,
+   recoveryPubKeyHash)`.
+3. **Factory:** `computeAddressWithKeyId(keyId, recoverySchemeId,
+   recoveryPubKeyHash, userSalt)` and `createAccountWithKeyId(...)` deploy the
+   same `EIP-1167` clone with
+   `salt = keccak256(abi.encode(keccak256("IOTEX_BUNKERNET_KEYID_ACCOUNT_V1"),
+   keyId, recoverySchemeId, recoveryPubKeyHash, userSalt))`. The 32-byte tag
+   in the first word domain-separates these salts from inline-mode salts.
+   Creation emits `AccountCreatedWithKeyId(account, schemeId, keyId,
+   recoverySchemeId, recoveryPubKeyHash, userSalt)`.
+4. **Verification:** in keyId mode, every active-key authorization check uses
+   the unchanged §3.4 digests. These checks are `executeWithCipher`,
+   `executeBatchWithCipher`, the deploy entry points, `validateUserOp`,
+   `isValidSignature`, and `replaceQuarantinedRecoveryWithActive`. Each one
+   preflights the scheme with `MAX_PUBKEY_BYTES` in place of the inline
+   `65535` key cap. It then issues
+   `STATICCALL 0x670001.verifyByKeyId(activeKeyId, digest, sig)` with
+   `maxVerifyGas + 50,000 + G_PUBKEY_LOAD_BASE + G_PUBKEY_LOAD_WORD *
+   words(pubKeyMaxBytes) + 16 * (len(sig) + 164)` gas, computed without the
+   `GAS` opcode. A revert or a return other than a 32-byte word equal to `1`
+   is an invalid signature.
+5. **Rotation:** `rotateCipherToKeyId(bytes32 newKeyId, uint64 deadline,
+   bytes recoveryPubKey, bytes recoverySig)` is authorized by the recovery key
+   over
+   `sha256("IOTEX_BUNKERNET_ROTATE_KEYID_V1" || uint64_be(chainid) ||
+   address(this) || uint64_be(nonce) || newKeyId || uint64_be(deadline))`.
+   It consumes the nonce before verification. It sets `activeSchemeId` to
+   `newKeyId`'s bound scheme and `activeKeyId = newKeyId`, deletes
+   `activePubKey`, and emits `CipherRotatedToKeyId(nonce, oldSchemeId,
+   newSchemeId, newKeyId)`. An unregistered `newKeyId` reverts. Inline
+   `rotateCipher` clears `activeKeyId`, so either rotation switches modes
+   atomically. Recovery keys remain inline and hash-committed.
+6. **OTS interaction:** a cache entry cannot be revoked or burned. For OTS or
+   bounded-leaf schemes, the §3.4 key-burn obligation is met at the account
+   level by rotating `activeKeyId` away atomically. Accounts MUST NOT rely on
+   cache-entry revocation.
 
 ### 4. Permissionless Cryptographic Bounty Vaults (`BountyVaultRegistry`)
 
@@ -1203,6 +1406,17 @@ These transitions activate as version 4 (with Draft 5 refinements: `VAULT_LOCAL`
   Only a surviving unquarantined `TIER_2_ANCHOR` can unilaterally replace a
   quarantined companion; allowing a non-anchor to remove the anchor would
   bypass the conservative authorization guarantee.
+* **Why a content-addressed PubKey-ID cache inside `CipherRegistry`?** Large
+  keys with compact signatures (UOV, MAYO) make the key, not the signature, the
+  dominant per-transaction cost. Hosting the cache at `0x670001` keeps scheme
+  validation, quarantine status, and verification dispatch in one place, and it
+  adds no precompile address. Content addressing makes registration permissionless,
+  idempotent, and unsquattable. Write-once entries let `keyId` be committed
+  safely in digests and `CREATE2` salts. Storage is priced at EVM code-deposit
+  parity (`200` gas/byte) because both are immutable blobs, and the
+  `MAX_PUBKEY_BYTES = MAX_MODULE_BYTES` cap bounds per-entry state growth.
+  Equivalence with `0x64000B` keeps a single verification semantics whichever
+  way a key is supplied.
 
 ---
 
@@ -1237,6 +1451,13 @@ These transitions activate as version 4 (with Draft 5 refinements: `VAULT_LOCAL`
   Existing records retain their creation-version semantics. Deployments MUST not
   mix v1 and v3 transcripts within a vault. Native IIP-64/65/66 encodings are
   unchanged unless separately versioned by their owning specifications.
+* The PubKey-ID cache (§3.5) is additive. It introduces four new `0x670001`
+  selectors and one event, and it leaves existing selectors, `0x64000B` frames,
+  and inline `PluggableCipherAccount` behavior unchanged. The account appends one
+  storage slot (`activeKeyId`) and existing slots keep their positions. The cache
+  activates under the same gate as `CipherRegistry`. A network that has already
+  activated `CipherRegistry` without the cache MUST gate these selectors behind
+  a new fork height.
 
 ### Informative Rollout Notes
 
@@ -1351,6 +1572,27 @@ Implementations MUST pass these normative conformance cases before activation:
    `PluggableCipherAccount` (§3.4), verify end-to-end `0x64000B -> 0x670001 ->
    0x67000C` verification routing and OTS single-use key-burn / atomic
    public-key rotation preventing second-transaction key reuse.
+8. PubKey-ID cache (§3.5): `keyId` equals
+   `keccak256("IOTEX_BUNKERNET_PUBKEY_V1" || uint16_be(schemeId) || pubKey)` and
+   changes with any key byte or with `schemeId`. Register a UOV-sized (~46 KB)
+   key under a record admitting it. The required gas MUST equal
+   `G_CALL + 20,000 + 200 * len(pubKey)`, and the stored bytes and metadata MUST
+   round-trip. Re-registration by another caller returns the same `keyId` with
+   no state change, no event, and `G_CALL + 2,100` gas. Accept exactly
+   `MAX_PUBKEY_BYTES` and reject `MAX_PUBKEY_BYTES + 1`, an empty key, an unknown,
+   reserved (`0x0000`), `HASH`, or `QUARANTINED` scheme, an out-of-bounds
+   length, nonzero value, and `STATICCALL`, all without writing state. For both
+   a native and an `RV64IM` scheme, `verifyByKeyId` returns `true` for a valid
+   signature, matching `0x64000B`, and `false` for a modified signature or
+   digest. It reverts for an unknown `keyId`, a signature of another scheme, an
+   empty signature, a call gas limit one below the required gas, and a
+   quarantined bound scheme. It debits the block sandbox budget once across
+   estimation and execution. For `PluggableCipherAccount`, cover
+   `createAccountWithKeyId` address parity with `computeAddressWithKeyId`,
+   rejection of an unregistered `keyId`, keyId-mode execution and `ERC-1271`,
+   nonce-replay rejection, `rotateCipherToKeyId` (unregistered target and wrong
+   recovery signature fail; the old key stops authorizing), and inline
+   `rotateCipher` clearing keyId mode.
 
 ---
 
@@ -1378,6 +1620,16 @@ Implementations MUST pass these normative conformance cases before activation:
   stateful schemes (`Lamport`, `WOTS`, small-tree `XMSS`) MUST enforce
   single-use key burn or atomic public-key rotation (§3.4) so sending a second
   EVM transaction never leaks private-key material.
+* **PubKey-ID cache:** Per-entry state is capped at `MAX_PUBKEY_BYTES`. The
+  storage charge is collected whenever a `keyId` is absent, before validation,
+  so oversized or invalid submissions cannot write state cheaply. Loads are
+  charged per word. Registration front-running is harmless because the `keyId`
+  is content-addressed and the registrant gains no rights. Because `keyId`
+  binds `schemeId`, a key cannot be reinterpreted under another scheme. Entries
+  cannot be revoked, so compromise of a key or scheme is handled by account
+  rotation (§3.5.5) and scheme quarantine, which disables `verifyByKeyId` for
+  every entry bound to that scheme. The cache does not establish that a key is
+  well-formed beyond length bounds; the verifier remains authoritative.
 * **Liveness:** Permissionless bounded cleanup prevents expired slots indefinitely
   blocking withdrawal. The paid 16-slot capacity attack remains possible until
   expiry; FIFO is not used to magnify it. Locked payouts intentionally delay honest
@@ -1391,6 +1643,19 @@ Implementations MUST pass these normative conformance cases before activation:
   remains executable.
 
 ## Changelog
+
+* **Draft 6 (2026-12-11):** Add §3.5, the on-chain PubKey-ID cache in
+  `CipherRegistry`. It defines content-addressed `keyId = keccak256("IOTEX_BUNKERNET_PUBKEY_V1"
+  || uint16_be(schemeId) || pubKey)`, idempotent write-once `registerPubKey`
+  bounded by `MAX_PUBKEY_BYTES = 128 KiB` and the scheme's key bounds,
+  `getPubKey` / `getPubKeyInfo`, a linear storage and load gas schedule
+  (`G_PUBKEY_REGISTER_BASE`, `G_PUBKEY_STORE_BYTE`, `G_PUBKEY_LOAD_BASE`,
+  `G_PUBKEY_LOAD_WORD`), and `verifyByKeyId` with exact `0x64000B` result and
+  gas equivalence. Add the `PluggableCipherAccount` keyId-reference mode
+  (`activeKeyId`, `initializeWithKeyId`, `createAccountWithKeyId` /
+  `computeAddressWithKeyId`, `rotateCipherToKeyId`) for large-key,
+  compact-signature schemes such as UOV and MAYO, and add the matching
+  interface, parameter, rationale, compatibility, test, and security text.
 
 * **Draft 5 (2026-12-09):** Absorb implementation and game-theory findings from
   the `iotex-core` `pqai` reference engine and align with `IIP-66` Draft 4:
