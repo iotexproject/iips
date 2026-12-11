@@ -7,9 +7,9 @@ Status: Draft
 Type: Standards Track
 Category: Core
 Created: 2026-12-04
-Revised: 2026-12-11 (Draft 7)
+Revised: 2026-12-11 (Draft 8)
 Requires: 60, 61
-Stage-Prerequisites: BunkerNet Genesis (chainid 4691, Height >= 1, §2): standalone proving-ground genesis profile (co-launches PQ account, staking, and consensus primitives without Mainnet fork coupling); Mainnet Core (BunkerEvolutionHeight, §§1, 3-5): 60, 61 (standalone; independent of 64 and 65; consumes IIP-66 §6.1 0x0012 epoch snapshot if Height >= QConDualHeight, else 0x0000 transitional snapshot); Cross-IIP Consumer Wiring: 64 (at IIP64ActivationHeight, 0x64000B / Type 0x05), 65 (at QSBHarmonizeHeight, §13.8), 66 (at QConDualHeight / QConPureHeight), 68 (Mainnet BountyGuard buckets)
+Stage-Prerequisites: BunkerNet Genesis (chainid 4691, Height >= 1, §2): standalone proving-ground genesis profile (co-launches PQ account, staking, and consensus primitives without Mainnet fork coupling); Mainnet Core (BunkerEvolutionHeight, §§1, 3-5): 60, 61 (standalone; independent of 64 and 65; consumes IIP-66 §6.1 active ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT epoch snapshot—initially 0x0012, cutting over to backupSubRoot such as 0x0022 if 0x0012 is quarantined—if Height >= QConDualHeight, else 0x0000 transitional snapshot); Cross-IIP Consumer Wiring: 64 (at IIP64ActivationHeight, 0x64000B / Type 0x05), 65 (at QSBHarmonizeHeight, §13.8), 66 (at QConDualHeight / QConPureHeight), 68 (Mainnet BountyGuard buckets)
 ```
 
 ## Simple Summary
@@ -78,7 +78,7 @@ interlocking components:
   canonical ABI validation, anti-sniping deposit eligibility, registrant-reserved
   qualified-vault slots (`128` total / `32` reserved), and a front-running-resistant
   two-phase commit–reveal claim flow with bounded quadratic bonds, at most 16
-  concurrent unrevealed commits, dedicated per-block break-reveal sandbox gas reservation with congestion-paused reveal deadlines, and bounded permissionless cleanup of expired commits. Self-tests use a
+  concurrent unrevealed commits, dedicated per-block break-reveal sandbox gas reservation with per-scheme congestion-paused reveal deadlines strictly capped at `2 * MAX_REVEAL_BLOCKS` (`2,880` blocks), rate-limited failed reveals, and bounded permissionless cleanup of expired commits. Self-tests use a
   precommitted, finalized blockhash anchor; passing is not a soundness proof.
 * **Scheme Lifecycle and Emergency Circuit Breaker (§5):** Defines normative
   graduation criteria (`SHADOW` -> `COMBINER_ONLY` -> `ACTIVE` for `SIGNATURE`
@@ -89,7 +89,9 @@ interlocking components:
   by canonical `SCHEME_WIDE` evidence under §5.4—with a separate epoch-scoped
   stateful `>= 17` (`17..24` active-seat degraded-committee) advisory attestation
   backstop (`attestQuarantine`, strictly barred from `TIER_2_ANCHOR`, and barred
-  from `TIER_2_ACTIVE` under pre-Stage-B `0x0000` classical authority) and a per-role
+  from `TIER_2_ACTIVE` under pre-Stage-B `0x0000` classical authority; under
+  `ParamsV1`, delegate canaries likewise exclude `TIER_2_ANCHOR`, so anchors are
+  quarantined only by hard fork) and a per-role
   surviving `TIER_2_ANCHOR` floor—across `IIP-64`, `IIP-65`, and `IIP-66`
   without a client hard fork. Unilateral hybrid rotation is strictly
   one-way from a surviving `TIER_2_ANCHOR`; the conservative SLH-DSA floor is
@@ -107,9 +109,10 @@ shifts invalidated that assumption:
 
 * **Compressed Offense:** Published quantum resource estimates for 256-bit
   elliptic curves have dropped substantially across recent literature, while
-  autonomous AI cryptanalysis uncovered a structural symmetry in NIST candidate
-  `HAWK` in roughly 60 hours—demonstrating that mathematical assumptions can
-  degrade on week-to-month timescales rather than 30-year cycles.
+  rapid cryptanalytic advances on young post-quantum lattice candidates (such as
+  `HAWK`)—increasingly assisted by automated and AI-driven search—demonstrate
+  that mathematical assumptions can degrade on week-to-month timescales rather
+  than 30-year cycles.
 * **The Young-Cipher Paradox:** Cryptographers and AI-assisted design tools are
   producing promising new post-quantum and post-AI primitives, yet traditional
   academic peer review takes years and provides no continuous economic incentive
@@ -159,7 +162,7 @@ interpreted as described in RFC 2119.
 | `CIPHER_REGISTRY_ADDR` | `0x0000000000000000000000000000000000670001` | Protocol-designated `CipherRegistry` singleton address |
 | `BOUNTY_VAULT_ADDR` | `0x0000000000000000000000000000000000670002` | Protocol-designated `BountyVaultRegistry` singleton address |
 | `SANDBOX_PRECOMPILE_ADDR` | `0x000000000000000000000000000000000067000C` | Deterministic `RV64IM` cipher sandbox execution precompile (`0x67000C`) |
-| `CONSTITUTIONAL_BURN_SINK` | `0x000000000000000000000000000000000000dEaD` | Irrecoverable anti-Sybil / griefing-deterrence burn sink (receives 100% of vetoed `PROMOTION_BOND`s, 90% of expired canary commit bonds, and 50% of expired ordinary vault commit bonds) |
+| `CONSTITUTIONAL_BURN_SINK` | `0x000000000000000000000000000000000000dEaD` | Irrecoverable anti-Sybil / griefing-deterrence burn sink (receives 100% of vetoed `PROMOTION_BOND`s, 90% of expired canary commit bonds, 50% of expired ordinary vault commit bonds, 50% of idle-reclaimed `ARENA_REGISTRATION_BOND`s, and 10% failed-reveal commit bond slashes) |
 | `MAX_MODULE_BYTES` | `131,072` (128 KiB) | Consensus maximum `RV64IM` verifier blob size (single-tx EVM submissions remain subject to the 48 KiB execution-data limit) |
 | `MAX_SANDBOX_MEM_BYTES` | `4,194,304` (4 MiB) | Maximum zero-initialized linear memory per sandbox invocation |
 | `G_RV_BASE` | `2,500` gas | Base invocation overhead for `0x67000C` sandbox call |
@@ -168,12 +171,14 @@ interpreted as described in RFC 2119.
 | `G_RV_MEMORY_WORD` | `1` gas / 32 bytes | Charge all 4 MiB, including zero initialization, before execution |
 | `MAX_SANDBOX_GAS_PER_BLOCK` | `20,000,000` Mainnet; `100,000,000` BunkerNet | Aggregate gas for all sandbox invocations per block (`4 * MAX_VERIFY_GAS_*`) |
 | `RESERVED_BREAK_SANDBOX_GAS` | `5,000,000` Mainnet; `25,000,000` BunkerNet | Dedicated per-block sandbox gas lane (`1 * MAX_VERIFY_GAS_*`) reserved exclusively for `revealBreak`, `revealCanaryBreak`, and `proveHashCollision` |
+| `MAX_SANDBOX_DEFER_ATTEMPTS_PER_BLOCK` | `16` | Maximum deferred sandbox-budget-exceeding transaction skips a block proposer attempts per block build before stopping further sandbox retries (proposer/mempool DoS cap, §3.2(5)) |
 | `ANCHOR_DELAY_BLOCKS` | `24` | Fixed delay from challenge reservation to its anchor |
 | `MAX_SANDBOX_INPUT_BYTES` | `12,288` | Framed input length limit for sandbox ABI version 1 (`64 + pubKeyMaxBytes + sigMaxBytes <= 12,288` for `RV64IM` `SIGNATURE` schemes) |
 | `MAX_VERIFY_GAS_MAINNET` | `5,000,000` gas | Hard per-invocation sandbox gas cap on Mainnet |
 | `MAX_VERIFY_GAS_BUNKERNET` | `25,000,000` gas | Hard per-invocation sandbox gas cap on `BunkerNet` |
-| `ARENA_REGISTRATION_BOND` | `10,000` native units (`10^22` Rau) | Refundable anti-exhaustion bond locked for `MIN_LOCK_BLOCKS` on `registerArenaScheme` |
-| `MAX_ARENA_REGISTRATIONS_PER_BLOCK` | `2` | Hard per-block cap on `registerArenaScheme` calls to prevent `0x8000..0xFFFF` ID exhaustion |
+| `ARENA_REGISTRATION_BOND` | `10,000` native units (`10^22` Rau) | Anti-exhaustion bond locked for `MIN_LOCK_BLOCKS` on `registerArenaScheme` (100% refundable if `>= 1` qualified vault was created; 50% burned to `CONSTITUTIONAL_BURN_SINK` on idle reclamation with zero qualified vaults, §3.1) |
+| `MAX_ARENA_REGISTRATIONS_PER_BLOCK` | `2` | Hard per-block burst cap on `registerArenaScheme` calls to prevent `0x8000..0xFFFF` ID exhaustion |
+| `MAX_ARENA_REGISTRATIONS_PER_EPOCH` | `8` | Hard per-epoch cap on `registerArenaScheme` calls (alongside the 2/block burst cap) to prevent `0x8000..0xFFFF` ID exhaustion (§3.1) |
 | `ARENA_REGISTRANT_COOLDOWN_BLOCKS` | `24` blocks (~60s) | Minimum per-address cooldown between `registerArenaScheme` calls on zero-value testnets |
 | `MIN_BOUNTY_STAKE` | `10,000` native units (`10^22` Rau) | Minimum principal required to open a `BountyVault` (zero-value proving-ground units on `BunkerNet`; real economic `IOTX` on Mainnet, §2 / §5.4) |
 | `MIN_LOCK_BLOCKS` | `1,036,800` (~30 days at 2.5s) | Minimum vault and arena-registration bond lock duration |
@@ -182,10 +187,11 @@ interpreted as described in RFC 2119.
 | `CLAIM_BOND` | `100` native units (`10^20` Rau) | Base anti-spam bond; `commitBreak` requires `CLAIM_BOND * (1 + k)^2`, refunded on valid reveal |
 | `MAX_ACTIVE_COMMITS_PER_VAULT` | `16` | Maximum concurrent unrevealed commits per vault |
 | `MIN_COMMIT_BLOCKS` | `24` blocks (~60s) | Minimum commit–reveal delay and scheme-registration-to-anchor delay |
-| `MAX_REVEAL_BLOCKS` | `1,440` uncongested blocks (~1 hour) | Maximum uncongested reveal window after `commitBreak` before bond forfeiture (blocks with exhausted break-evidence sandbox budget are excluded, §3.2 / §4.3) |
+| `MAX_REVEAL_BLOCKS` | `1,440` uncongested blocks (~1 hour; `2,880`-block hard wall) | Maximum uncongested reveal window after `commitBreak` before bond forfeiture; per-scheme congestion pause (`schemeCongestedBlocks[schemeId]`) is strictly capped at `MAX_REVEAL_BLOCKS`, giving a hard expiry wall of `2 * MAX_REVEAL_BLOCKS = 2,880` blocks (§3.2 / §4.3) |
+| `FAILED_REVEAL_COOLDOWN` | `12` blocks (~30s) | Mandatory per-commit cooldown (paired with a 10% `bondPaid` slash to `CONSTITUTIONAL_BURN_SINK`) after a post-commitment failed `revealBreak` / `revealCanaryBreak` verification attempt (§4.3) |
 | `CIRCUIT_BREAKER_QUORUM` | `17` (`floor(2*24/3) + 1`, strictly `> 2/3`) | Fixed supermajority quorum across `17..24` active epoch block-producing delegates (`17 <= activeCount <= 24`, rotated from 36 consensus delegates) for non-anchor `attestQuarantine` and `attestVetoPromotion` |
-| `CANARY_QUARANTINE_THRESHOLD` | `17` | Distinct current-epoch broken delegate canaries required for standalone automatic `SCHEME_WIDE` canary quarantine (`8` broken current-epoch canaries suffice only when combined with the `17`-signer Stage B+ `attestQuarantine` quorum on non-anchor schemes, §5.4) |
-| `CANARY_QUORUM_ASSIST_THRESHOLD` | `8` | Minimum current-epoch broken delegate canaries that elevate a same-epoch `17`-signer `attestQuarantine` quorum on a non-anchor scheme to confirmed `SCHEME_WIDE` break (`schemeBroken = true`) |
+| `CANARY_QUARANTINE_THRESHOLD` | `17` | Distinct current-epoch broken delegate canaries required for standalone automatic `SCHEME_WIDE` canary quarantine on non-anchor `SIGNATURE` schemes (`TIER_2_ANCHOR` excluded under `ParamsV1`; `0x0000`-registered canaries excluded for `TIER_2_ACTIVE`; `8` broken canaries suffice only with the `17`-signer Stage B+ `attestQuarantine` quorum, §5.4) |
+| `CANARY_QUORUM_ASSIST_THRESHOLD` | `8` | Minimum current-epoch broken delegate canaries (excluding `0x0000`-registered canaries for `TIER_2_ACTIVE`) that elevate a same-epoch `17`-signer `attestQuarantine` quorum on a non-anchor scheme to confirmed `SCHEME_WIDE` break (`schemeBroken = true`) |
 | `ANCHOR_ROLE_CONSENSUS_VOTE` | `1 << 0` (`0x01`) | Immutable `SchemeRecord.anchorRoles` bit for ephemeral BFT consensus votes/headers (e.g., `0x0030`, `0x0032`) |
 | `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` | `1 << 1` (`0x02`) | Immutable `SchemeRecord.anchorRoles` bit for online sub-root, epoch checkpoints, P2P auth, and Stage B+ quarantine (e.g., `0x0012`, `0x0022`) |
 | `ANCHOR_ROLE_COLD_ROOT` | `1 << 2` (`0x04`) | Immutable `SchemeRecord.anchorRoles` bit for offline cold-root custody (e.g., `0x0012`, `0x0022`) |
@@ -206,8 +212,10 @@ protocol envelopes MUST bind `uint32_be(nativeChainId)` (`3`) per their respecti
 specifications, as detailed in §2.
 
 All consensus-critical timing rules in this IIP are expressed in **block
-heights** or **epoch numbers** (`1,440` blocks per epoch); implementations MUST
-NOT depend on host wall-clock time (`time.Now()`).
+heights** or **epoch numbers** (resolved via `iotex-core` `rolldpos`
+`GetEpochLastBlockHeight(epoch)` across all sub-epoch regimes; nominally `1,440`
+blocks per epoch in steady state); implementations MUST NOT depend on host
+wall-clock time (`time.Now()`).
 
 ### 2. `BunkerNet` Network Profile
 
@@ -273,19 +281,42 @@ compatibility with the `uint8` identifiers allocated in `IIP-64` §4.1:
 | `0x0000` | Reserved | Invalid / unset secondary slot in `CipherRegistry` (and `CLASSICAL_SECP256K1_TRANSITIONAL` solely in pre-Stage-B `< QConDualHeight` `IoTeX-IIP66-EpochValidatorSet-v1` snapshots, §5.3) |
 | `0x0001 .. 0x00FF` | Core Protocol IIP | Zero-extended `IIP-64` `uint8` IDs (`SLH-DSA`, `ML-DSA`, `XMSS-SHA2_16_192 = 0x0030`); executed via native Go fast-paths in `0x64000B` |
 | `0x0100 .. 0x7FFF` | On-Chain Governance | Forkless governed `RV64IM` cipher modules (enacted strictly into `TIER_0_SHADOW` on Mainnet and `BunkerNet` without a hard fork, advancing only via §5.4 promotion; optionally accelerated by consensus-equivalent native Go fast-paths in later client releases) |
-| `0x8000 .. 0xFFFF` | Permissionless (`BunkerNet` only) | Sequential permissionless registration in `BunkerNet` `CipherRegistry` (subject to `ARENA_REGISTRATION_BOND`, per-address cooldown, and `MAX_ARENA_REGISTRATIONS_PER_BLOCK = 2`); MUST reject fresh registration on Mainnet |
+| `0x8000 .. 0xFFFF` | Permissionless (`BunkerNet` only) | Permissionless registration in `BunkerNet` `CipherRegistry` (subject to `ARENA_REGISTRATION_BOND`, per-address cooldown, `MAX_ARENA_REGISTRATIONS_PER_BLOCK = 2`, `MAX_ARENA_REGISTRATIONS_PER_EPOCH = 8`, and permissionless idle reclamation after `MIN_LOCK_BLOCKS`); MUST reject fresh registration on Mainnet |
 
-**Arena ID exhaustion defense (`0x8000 .. 0xFFFF`).** Because the 32,768 arena
-`schemeId`s never wrap or recycle, `registerArenaScheme` on `BunkerNet` MUST
-enforce three anti-exhaustion controls simultaneously: (1) an exact refundable
-bond `msg.value == ARENA_REGISTRATION_BOND` (`10,000` native units = `10^22` Rau)
-locked for `MIN_LOCK_BLOCKS` (`1,036,800` blocks, ~30 days) before `registrant`
-may reclaim it via `withdrawArenaRegistrationBond(schemeId)`; (2) a per-address
+**Arena ID exhaustion defense & idle reclamation (`0x8000 .. 0xFFFF`).** Native
+(`0x0001..0x00FF`) and governed (`0x0100..0x7FFF`) `schemeId`s never wrap or
+recycle. To prevent rapid exhaustion or zero-cost squatting of the 32,768 arena
+`schemeId`s (`0x8000..0xFFFF`), `registerArenaScheme` on `BunkerNet` MUST
+enforce five anti-exhaustion controls simultaneously: (1) an exact bond
+`msg.value == ARENA_REGISTRATION_BOND` (`10,000` native units = `10^22` Rau)
+locked for `MIN_LOCK_BLOCKS` (`1,036,800` blocks, ~30 days); (2) a per-address
 rate limit on zero-value testnets (`block.chainid == 4691`) rejecting more than
 one `registerArenaScheme` call from the same `msg.sender` within
-`ARENA_REGISTRANT_COOLDOWN_BLOCKS = 24` blocks; and (3) a global per-block cap
+`ARENA_REGISTRANT_COOLDOWN_BLOCKS = 24` blocks; (3) a global per-block burst cap
 rejecting any `registerArenaScheme` call beyond
-`MAX_ARENA_REGISTRATIONS_PER_BLOCK = 2` registrations in the same block.
+`MAX_ARENA_REGISTRATIONS_PER_BLOCK = 2` registrations in the same block; (4) a
+global per-epoch cap rejecting any `registerArenaScheme` call beyond
+`MAX_ARENA_REGISTRATIONS_PER_EPOCH = 8` registrations in the same consensus
+epoch (stretching worst-case saturated allocation of 32,768 IDs from ~11.4
+hours to >170 days even before reclamation); and (5) **permissionless idle
+reclamation with 50% bond burn**: at `block.number >= registeredBlock +
+MIN_LOCK_BLOCKS`, `withdrawArenaRegistrationBond(schemeId)` refunds **100%** of
+`ARENA_REGISTRATION_BOND` and retains `schemeId` permanently **only if**
+`schemeId` has had at least one qualified vault (`qualifiedVaultCount[schemeId]
+> 0`). If `schemeId` remains in `TIER_0_SHADOW` with **zero qualified vaults**
+(`qualifiedVaultCount[schemeId] == 0`), zero active/unsettled vaults, zero
+pending promotion proposals, and zero cached PubKey entries
+(`cachedPubKeyCount[schemeId] == 0`) at `block.number >= registeredBlock +
+MIN_LOCK_BLOCKS`, **anyone** may call `reclaimIdleArenaScheme(schemeId)` (or the
+registrant may surrender it via `withdrawArenaRegistrationBond(schemeId)`),
+which clears the idle `SchemeRecord`, returns `schemeId` to the deterministic
+arena free pool (reallocated before advancing `nextArenaSchemeId`), and
+**irrecoverably burns 50%** (`floor(ARENA_REGISTRATION_BOND / 2)`) of the locked
+bond to `CONSTITUTIONAL_BURN_SINK` (`0x000000000000000000000000000000000000dEaD`)—crediting
+10% (`floor(ARENA_REGISTRATION_BOND / 10)`) to a third-party caller as a keeper
+bounty and the remaining 40% to `registrant` (or 50% to `registrant` on voluntary
+surrender)—so ID squatting is economically penalized and cannot permanently
+exhaust `0x8000..0xFFFF`.
 
 **Identifier width (`NARROW_SCHEME`).** Every logical account/registry `schemeId`
 MUST be `uint16`; packed fields MUST use two bytes. Historical eight-bit numeric
@@ -418,9 +449,12 @@ precompile `0x000000000000000000000000000000000067000C`:
    successful execution can supply a positive or negative self-test result.
    The caller MUST enforce both the registered per-call ceiling (`maxVerifyGas`)
    and the network cap (`MAX_VERIFY_GAS_*`), reserve `maxVerifyGas` from the
-   block sandbox budget before each call, and refund unused gas (`maxVerifyGas -
-   gasUsed`) to that budget afterward. Every nested creation/hash check counts
-   separately. No wall-clock timeout is a consensus rule.
+   block sandbox budget before each call, and refund **only unused headroom
+   (`maxVerifyGas - gasUsed`)** to that budget afterward. **Sandbox gas
+   (`gasUsed`) consumed by a reverted call MUST stay debited from the block
+   sandbox budget**—an EVM revert or trap rolls back contract state, never CPU
+   work already executed inside `0x67000C`. Every nested creation/hash check
+   counts separately. No wall-clock timeout is a consensus rule.
    * **Aggregate block budget & dedicated break-evidence reservation:**
      `MAX_SANDBOX_GAS_PER_BLOCK` MUST satisfy **`>= 4 * MAX_VERIFY_GAS_*`**
      (`20,000,000` gas on Mainnet vs. `5,000,000` per-call cap; `100,000,000`
@@ -434,18 +468,38 @@ precompile `0x000000000000000000000000000000000067000C`:
      (`MAX_SANDBOX_GAS_PER_BLOCK - RESERVED_BREAK_SANDBOX_GAS`), while
      break-evidence calls draw from the reserved lane first and may spill into
      any remaining general pool up to `MAX_SANDBOX_GAS_PER_BLOCK`.
-   * **Non-includable block-budget exhaustion & congestion-paused reveal clock:**
+   * **Non-includable block-budget exhaustion, proposer/mempool admission cap, & bounded per-scheme congestion clock:**
      A transaction that cannot reserve its required `maxVerifyGas` ceiling from
      its eligible block sandbox pool is **non-includable in that block**
      (analogous to exceeding the EVM block gas limit): block proposers MUST skip
      / defer it to a later block without charging sender gas or mutating state,
      and validators MUST reject as invalid any block containing a transaction
-     that breaches the block sandbox budget. At block epilogue, if the remaining
-     break-eligible sandbox budget in block `H` is strictly less than
-     `MAX_VERIFY_GAS_*` (i.e., an exhausted sandbox budget that could not admit
-     another worst-case break reveal), the protocol increments a monotonic
-     `uint64 sandboxCongestedBlocks` counter by `1`; blocks that increment
-     `sandboxCongestedBlocks` **do NOT count toward `MAX_REVEAL_BLOCKS`** (§4.3).
+     that breaches the block sandbox budget. To prevent attackers from DoS'ing
+     block proposers with unbounded free mid-execution retries, block builders
+     MUST enforce a hard per-block deferral attempt cap of
+     **`MAX_SANDBOX_DEFER_ATTEMPTS_PER_BLOCK = 16`** total deferred
+     sandbox-budget skips per block build (and at most **1** skip attempt per
+     transaction per block), stopping further sandbox-tx retries for that block
+     once reached and deprioritizing/evicting senders whose transactions
+     repeatedly exceed the remaining block sandbox budget; mempool admission
+     MUST reject any transaction targeting a scheme with `maxVerifyGas >
+     MAX_VERIFY_GAS_*` and SHOULD cap per-sender pending sandbox transactions so
+     their aggregate declared `maxVerifyGas` does not exceed
+     `MAX_SANDBOX_GAS_PER_BLOCK`.
+     At block epilogue, if the remaining break-eligible sandbox budget in block
+     `H` is strictly less than `MAX_VERIFY_GAS_*` (i.e., an exhausted sandbox
+     budget that could not admit another worst-case break reveal), the protocol
+     increments the **per-scheme** monotonic counter
+     `uint64 schemeCongestedBlocks[schemeId]` by `1` **exclusively for each
+     `schemeId` that executed at least one break-evidence invocation
+     (`revealBreak`, `revealCanaryBreak`, or `proveHashCollision`) in block `H`**
+     (a bounded set of at most `floor(MAX_SANDBOX_GAS_PER_BLOCK / 133,572)`
+     schemes per block)—never a global counter across unrelated schemes. Each
+     commit's congestion pause credit is strictly capped at
+     `min(schemeCongestedBlocks[schemeId] - commitCongestedBaseline,
+     MAX_REVEAL_BLOCKS)` (§4.3), yielding an absolute hard reveal expiry wall of
+     **`2 * MAX_REVEAL_BLOCKS = 2,880` blocks** so every commit is guaranteed to
+     expire and `withdrawExpiredVault` can never be wedged indefinitely.
 6. **Unified Dispatch:** All engines MUST use the same registered codeHash,
    ABI, result, trap semantics, and sandbox gas schedule. A native fast-path
    MUST NOT use a client-dependent gas price. Optional native acceleration is
@@ -550,10 +604,18 @@ interface ICipherRegistry {
         uint32 pubKeyLength
     );
 
+    /// @notice Emitted when an idle Arena scheme ID (0x8000..0xFFFF) with zero qualified vaults is reclaimed after MIN_LOCK_BLOCKS.
+    event ArenaSchemeReclaimed(
+        uint16 indexed schemeId,
+        address indexed registrant,
+        address indexed caller,
+        uint256 burnedAmount
+    );
+
     /// @notice Permissionless registration in 0x8000..0xFFFF (enabled on BunkerNet; reverts on Mainnet).
     /// @dev Requires msg.value == ARENA_REGISTRATION_BOND (locked for MIN_LOCK_BLOCKS),
     /// per-address 24-block cooldown on zero-value testnets, <= 2 registrations/block,
-    /// and 64 + pubKeyMaxBytes + sigMaxBytes <= MAX_SANDBOX_INPUT_BYTES (12,288) for SIGNATURE.
+    /// <= 8 registrations/epoch, and 64 + pubKeyMaxBytes + sigMaxBytes <= MAX_SANDBOX_INPUT_BYTES (12,288) for SIGNATURE.
     function registerArenaScheme(
         SchemeKind kind,
         uint8 flags,
@@ -565,8 +627,16 @@ interface ICipherRegistry {
         string calldata metadataURI
     ) external payable returns (uint16 schemeId);
 
-    /// @notice Reclaim ARENA_REGISTRATION_BOND to registrant at block.number >= registeredBlock + MIN_LOCK_BLOCKS.
+    /// @notice Reclaim ARENA_REGISTRATION_BOND at block.number >= registeredBlock + MIN_LOCK_BLOCKS.
+    /// @dev Refunds 100% and keeps schemeId permanently if qualifiedVaultCount[schemeId] > 0;
+    /// if zero qualified vaults (and idle), reclaims schemeId to the arena free pool and burns 50% to CONSTITUTIONAL_BURN_SINK.
     function withdrawArenaRegistrationBond(uint16 schemeId) external;
+
+    /// @notice Permissionlessly reclaim an idle Arena scheme ID (0x8000..0xFFFF, TIER_0_SHADOW, zero qualified/active vaults/pubkeys)
+    /// at block.number >= registeredBlock + MIN_LOCK_BLOCKS.
+    /// @dev Returns schemeId to the arena free pool, burns 50% of ARENA_REGISTRATION_BOND to CONSTITUTIONAL_BURN_SINK,
+    /// credits 10% to msg.sender, and credits 40% to registrant.
+    function reclaimIdleArenaScheme(uint16 schemeId) external;
 
     /// @notice Register an unused governed ID (0x0100..0x7FFF) strictly into TIER_0_SHADOW.
     /// @dev targetTier MUST equal SchemeTier.TIER_0_SHADOW (reverts otherwise); anchorRoles is fixed to 0.
@@ -607,7 +677,8 @@ interface ICipherRegistry {
     function proveHashCollision(uint16 schemeId, bytes calldata m1, bytes calldata m2) external;
     function reserveCanonicalPreimage(uint16 schemeId) external returns (uint64 anchorBlock);
     function materializeCanonicalPreimage(uint16 schemeId) external returns (bytes32 canonicalSeed);
-    // Encoded parameters MUST follow the exact versioned rules in section 5.4.
+    // Encoded parameters MUST follow the exact versioned rules in section 5.4:
+    // authenticated under the exact §5.3 snapshot key/profile; reverts for TIER_2_ANCHOR under ParamsV1.
     function registerDelegateCanaryKey(uint16 schemeId, bytes calldata registration) external;
     function commitCanaryBreak(
         uint16 schemeId,
@@ -644,25 +715,31 @@ MAX_SANDBOX_INPUT_BYTES` or `HASH` scheme with nonzero key/sig bounds), and gas
 ceilings above the network cap or below invocation setup cost. `registerArenaScheme`
 MUST additionally enforce `msg.value == ARENA_REGISTRATION_BOND` (locked for
 `MIN_LOCK_BLOCKS`), per-sender `ARENA_REGISTRANT_COOLDOWN_BLOCKS = 24` rate
-limiting on zero-value testnets, and `<= MAX_ARENA_REGISTRATIONS_PER_BLOCK = 2`
-arena registrations per block. `enactGovernedScheme` MUST strictly require
+limiting on zero-value testnets, `<= MAX_ARENA_REGISTRATIONS_PER_BLOCK = 2`
+arena registrations per block, and `<= MAX_ARENA_REGISTRATIONS_PER_EPOCH = 8`
+arena registrations per epoch. `enactGovernedScheme` MUST strictly require
 `targetTier == SchemeTier.TIER_0_SHADOW` (reverting for any other tier) and set
 `anchorRoles = 0`; **installing a `TIER_2_ANCHOR` scheme is permitted ONLY via
 a hard-fork parameter upgrade (`ParamsVn` in `genesis.go`, which sets immutable
 `anchorRoles` in `0x01..0x07`) until a formal constitutional anchor-admission
-IIP is ratified**. Scheme IDs never wrap or recycle. `kind`, `anchorRoles`,
-`flags`, `codeHash`, code, ABI version, length bounds, gas schedule, and
-registration height are immutable (`metadataURI` is informational only and MUST
-NEVER be parsed by consensus); an algorithm revision requires a fresh ID. The
-§5.4 optimistic league is the only `SHADOW -> COMBINER -> ACTIVE` path (active
-for `SIGNATURE` schemes under `ParamsV1`; `HASH` promotion is deferred).
-`TIER_3_QUARANTINED` is terminal. `quarantineEpoch(schemeId)` MUST return `0`
-for every unregistered or non-quarantined scheme (including a last-per-role
-`TIER_2_ANCHOR` that emitted `CriticalAnchorBreakAlert` without changing tier)
-and MUST return the exact immutable consensus epoch (`>= 1`, `1,440` blocks per
-epoch) at which `schemeId` transitioned to `TIER_3_QUARANTINED` (consumed by
-`IIP-65 §13.2`). Existing references never silently change verifier. An entry
-alone cannot prove that every affected user holds an available backup key.
+IIP is ratified**. Native (`0x0001..0x00FF`) and governed (`0x0100..0x7FFF`)
+scheme IDs never wrap or recycle; Arena IDs (`0x8000..0xFFFF`) never wrap and
+may be recycled ONLY via idle reclamation (`reclaimIdleArenaScheme` or idle
+`withdrawArenaRegistrationBond` after `MIN_LOCK_BLOCKS` with zero qualified
+vaults, zero active vaults/proposals, zero cached pubkeys, and 50% bond burn per
+§3.1). For any active scheme, `kind`, `anchorRoles`, `flags`, `codeHash`, code,
+ABI version, length bounds, gas schedule, and registration height are immutable
+(`metadataURI` is informational only and MUST NEVER be parsed by consensus); an
+algorithm revision requires a fresh ID. The §5.4 optimistic league is the only
+`SHADOW -> COMBINER -> ACTIVE` path (active for `SIGNATURE` schemes under
+`ParamsV1`; `HASH` promotion is deferred). `TIER_3_QUARANTINED` is terminal.
+`quarantineEpoch(schemeId)` MUST return `0` for every unregistered or
+non-quarantined scheme (including a last-per-role `TIER_2_ANCHOR` that emitted
+`CriticalAnchorBreakAlert` without changing tier) and MUST return the exact
+immutable consensus epoch (`>= 1`, via `iotex-core` `rolldpos`) at which
+`schemeId` transitioned to `TIER_3_QUARANTINED` (consumed by `IIP-65 §13.2`).
+Existing references never silently change verifier. An entry alone cannot prove
+that every affected user holds an available backup key.
 
 #### 3.4 Reference Pluggable Cipher Smart Account Profile (`PluggableCipherAccount`)
 
@@ -895,7 +972,8 @@ verifies `sig` over the 32-byte `msgHash`, passed as the 32-byte digest field.
 It MUST:
 
 * revert for an unknown `keyId`;
-* revert if the bound scheme is missing, is not `SIGNATURE`, has
+* revert if the bound scheme is missing, has a `codeHash` mismatch against the
+  entry's recorded `codeHash`, is not `SIGNATURE`, has
   `(flags & (FLAG_OTS | FLAG_BOUNDED_LEAF)) != 0`, is `TIER_3_QUARANTINED`, or
   **on `block.chainid != 4691` is not `TIER_2_ACTIVE` or `TIER_2_ANCHOR`**
   (rejecting `TIER_0_SHADOW` and `TIER_1_COMBINER` for standalone verification
@@ -1169,13 +1247,15 @@ are required for qualification; self-tests alone never certify resilience.
    prune expired unresolved commits (where `uncongestedElapsed > MAX_REVEAL_BLOCKS`,
    defined below), scanning at most 16 live slot records.
    Let k be the resulting live count; require k<16, one live commit per address,
-   and exact bond `CLAIM_BOND*(1+k)^2`. Store `bondPaid`, `commitBlock = block.number`,
-   `commitCongestedBaseline = sandboxCongestedBlocks` (the cumulative monotonic
-   congested-block counter of §3.2(5) prior to block epilogue), and a monotonically
-   increasing uint64 commit ID with checked overflow. No historical list scan
-   is permitted in consensus execution. There is still paid capacity denial:
-   16 identities can occupy every slot until their deadlines. No finite bonded
-   queue guarantees admission against an adversary willing to replenish it.
+   and exact bond `CLAIM_BOND*(1+k)^2`. Store `bondPaid`, `bondRemaining = bondPaid`,
+   `lastFailedRevealBlock = 0`, `commitBlock = block.number`,
+   `commitCongestedBaseline = schemeCongestedBlocks[schemeId]` (the per-scheme
+   cumulative monotonic congested-block counter of §3.2(5) prior to block epilogue),
+   and a monotonically increasing uint64 commit ID with checked overflow. No
+   historical list scan is permitted in consensus execution. There is still paid
+   capacity denial: 16 identities can occupy every slot until their deadlines. No
+   finite bonded queue guarantees admission against an adversary willing to
+   replenish it.
    ```text
    commitHash = keccak256(
        "IoTeX-BunkerNet-Commit-v3" || uint64_be(evmChainId)
@@ -1183,25 +1263,49 @@ are required for qualification; self-tests alone never certify resilience.
        || uint64_be(vaultId) || bytes20(msg.sender) || bytes32(salt)
        || keccak256(proofPayload))
    ```
-2. Let `uncongestedElapsed = (block.number - commitBlock) -
-   (sandboxCongestedBlocks - commitCongestedBaseline)` count only blocks since
-   `commitBlock` whose break-eligible sandbox gas budget was NOT exhausted
-   (§3.2(5)). `revealBreak` draws from the dedicated per-block
-   `RESERVED_BREAK_SANDBOX_GAS` lane first (and is **non-includable** in a block—not
-   reverted or charged gas—if that block's break-eligible sandbox pool cannot
-   reserve `maxVerifyGas`, in which case that block increments
-   `sandboxCongestedBlocks` and does not advance `uncongestedElapsed`).
+2. Let `effectivePause = min(schemeCongestedBlocks[schemeId] - commitCongestedBaseline, MAX_REVEAL_BLOCKS)`
+   and `uncongestedElapsed = (block.number - commitBlock) - effectivePause`
+   count only uncongested blocks for `schemeId` since `commitBlock`, with the
+   per-commit congestion pause strictly capped at `MAX_REVEAL_BLOCKS` (`1,440`
+   blocks), yielding an absolute hard reveal deadline of **`commitBlock + 2 *
+   MAX_REVEAL_BLOCKS` (`commitBlock + 2,880` blocks)** regardless of subsequent
+   congestion. `revealBreak` draws from the dedicated per-block
+   `RESERVED_BREAK_SANDBOX_GAS` lane first (and is **non-includable** in a
+   block—not reverted or charged gas—if that block's break-eligible sandbox pool
+   cannot reserve `maxVerifyGas`, subject to §3.2(5)'s proposer deferral cap; if
+   that block's break-eligible budget finishes below `MAX_VERIFY_GAS_*`,
+   `schemeCongestedBlocks[schemeId]` increments at block epilogue only for
+   schemes that executed break-evidence invocations in that block).
    `revealBreak` requires ACTIVE, an unresolved commit owned by `msg.sender`, an
    exact matching commitment, minimum anti-front-running delay
-   `block.number >= commitBlock + MIN_COMMIT_BLOCKS` (`24`), and inclusive
-   uncongested reveal window **`uncongestedElapsed <= MAX_REVEAL_BLOCKS` (`1,440`
-   uncongested blocks)**. A pre-expiry commit remains revealable after lock expiry.
-   Any mature valid commit may win; an earlier unrevealed commitment MUST NOT
-   block another valid reveal. This removes FIFO head-of-line denial, but is
-   transaction-order settlement, not proof of first discovery. Invalid proofs
-   revert without consuming the commit or modifying balances. All arithmetic
-   and verifier checks MUST complete before state changes; external transfers
-   use pull credits after effects, with reentrancy protection.
+   `block.number >= commitBlock + MIN_COMMIT_BLOCKS` (`24`), cooldown expiry
+   `lastFailedRevealBlock == 0 || block.number >= lastFailedRevealBlock +
+   FAILED_REVEAL_COOLDOWN` (`12` blocks), and inclusive uncongested reveal window
+   **`uncongestedElapsed <= MAX_REVEAL_BLOCKS` (`1,440` uncongested blocks; hard
+   wall `block.number <= commitBlock + 2,880`)**. Any failure of these
+   pre-verifier checks reverts immediately **before** invoking `0x67000C` or
+   debiting sandbox gas. A pre-expiry commit remains revealable after lock
+   expiry. Any mature valid commit may win; an earlier unrevealed commitment
+   MUST NOT block another valid reveal. This removes FIFO head-of-line denial,
+   but is transaction-order settlement, not proof of first discovery.
+   **Rate-limiting failed reveals (anti-free-reserved-lane spam):** Once a
+   `revealBreak` call passes all pre-verifier and `commitHash` checks and
+   invokes the pinned verifier, if the verifier returns `valid == false` or
+   traps, `BountyVaultRegistry` MUST execute a **non-reverting failed-reveal
+   penalty** (so state persists and consumed sandbox gas stays debited from the
+   block sandbox budget): slash `slashAmount = min(commit.bondRemaining,
+   floor(commit.bondPaid / 10))` (`10%` of the commit's original bond) from
+   `commit.bondRemaining` directly to `CONSTITUTIONAL_BURN_SINK` (`U -> C`), set
+   `commit.lastFailedRevealBlock = block.number` (enforcing
+   `FAILED_REVEAL_COOLDOWN = 12` blocks before another attempt on that
+   `commitId`), retire/resolve the commit slot immediately if `bondRemaining ==
+   0`, and emit `RevealFailed(vaultId, commitId, msg.sender, slashAmount,
+   block.number + FAILED_REVEAL_COOLDOWN)`. Furthermore, any sandbox gas
+   consumed by a call that reverts for any other reason (e.g., outer call revert
+   or gas exhaustion) MUST still stay debited from the block sandbox budget
+   (§3.2(5)). All arithmetic and verifier checks MUST complete before winner
+   settlement; external transfers use pull credits after effects, with reentrancy
+   protection.
 3. On success, atomically mark BROKEN, record winner and brokenBlock, apply
    scheme-level effects strictly according to §5.4 evidence scope (for
    `VAULT_LOCAL` modes `MODE_SIG_EUF_CMA` and legacy `MODE_HASH_SECOND_PREIMAGE`,
@@ -1210,15 +1314,17 @@ are required for qualification; self-tests alone never certify resilience.
    pending `proposePromotion`; for `MODE_SIG_CANARY_BACKED`, settle that vault
    and record the targeted current-epoch `(cohortEpoch, delegateId)` canary as
    broken in `CipherRegistry`, escalating to `schemeBroken = true` and automatic
-   quarantine if and only if distinct current-epoch broken canaries reach
-   `CANARY_QUARANTINE_THRESHOLD = 17`; for `SCHEME_WIDE` hash modes
+   quarantine if and only if distinct eligible current-epoch broken canaries
+   reach `CANARY_QUARANTINE_THRESHOLD = 17`; for `SCHEME_WIDE` hash modes
    `MODE_HASH_COLLISION` and `MODE_CANONICAL_PREIMAGE`, immediately set
    `schemeBroken = true` and trigger automatic quarantine), refund the winning
-   bond, and resolve every other slot (at most 15). Refund unexpired losing
-   bonds (`uncongestedElapsed <= MAX_REVEAL_BLOCKS`) in full; for expired losing bonds
-   (`uncongestedElapsed > MAX_REVEAL_BLOCKS`), credit `sweeper = floor(bondPaid / 10)` (10%) to the transaction caller,
-   `bountyShare = floor((bondPaid * 4) / 10)` (40%) into `bountyBalance`, and burn the remaining
-   `bondPaid - sweeper - bountyShare` (50%) irrecoverably to `CONSTITUTIONAL_BURN_SINK`
+   `bondRemaining`, and resolve every other slot (at most 15). Refund unexpired
+   losing bonds (`uncongestedElapsed <= MAX_REVEAL_BLOCKS`, returning each slot's
+   `bondRemaining`) in full; for expired losing bonds (`uncongestedElapsed >
+   MAX_REVEAL_BLOCKS`), credit `sweeper = floor(bondRemaining / 10)` (10%) to
+   the transaction caller, `bountyShare = floor((bondRemaining * 4) / 10)` (40%)
+   into `bountyBalance`, and burn the remaining `bondRemaining - sweeper -
+   bountyShare` (50%) irrecoverably to `CONSTITUTIONAL_BURN_SINK`
    (`0x000000000000000000000000000000000000dEaD`), preventing vault creators from recycling
    self-slashed queue-saturation bonds while preserving exact `D = B + E + U + P_bond + A_bond + C + P`
    accounting. Then move the entire `bountyBalance` to `winnerEscrow` and clear `bountyBalance`. Principal,
@@ -1228,22 +1334,26 @@ are required for qualification; self-tests alone never certify resilience.
    `releaseAward` credits the stored winner exactly once at or after lockUntilBlock.
    This intentional payout delay preserves the lock even for a known-key self-claim.
 4. Anyone may prune or sweep once `block.number > commitBlock + MIN_COMMIT_BLOCKS`
-   AND **`uncongestedElapsed > MAX_REVEAL_BLOCKS` (`1,440` uncongested blocks)**.
-   At `uncongestedElapsed == 1,440` reveal is still valid and sweeping MUST revert.
-   Resolve each slot once; credit `sweeper = floor(bondPaid / 10)` (10%) to the sweeper,
-   `bountyShare = floor((bondPaid * 4) / 10)` (40%) to `bountyBalance`, and the remaining
-   `bondPaid - sweeper - bountyShare` (50%) to `CONSTITUTIONAL_BURN_SINK`
+   AND **`uncongestedElapsed > MAX_REVEAL_BLOCKS`** (which is unconditionally
+   satisfied once `block.number > commitBlock + 2 * MAX_REVEAL_BLOCKS =
+   commitBlock + 2,880`). At `uncongestedElapsed == 1,440` reveal is still valid
+   and sweeping MUST revert. Resolve each slot once; credit `sweeper =
+   floor(bondRemaining / 10)` (10%) to the sweeper, `bountyShare =
+   floor((bondRemaining * 4) / 10)` (40%) to `bountyBalance`, and the remaining
+   `bondRemaining - sweeper - bountyShare` (50%) to `CONSTITUTIONAL_BURN_SINK`
    (`0x000000000000000000000000000000000000dEaD`) as an irrecoverable anti-Sybil burn.
    Expiry alone does not write state. `commitBreak` and `withdrawExpiredVault`
    MUST perform this bounded cleanup themselves before inspecting the live count.
    A BROKEN vault has no unresolved slots, so no later sweep can strand funds there.
 5. Creator withdrawal requires ACTIVE, `block.number >= lockUntilBlock`, and no
    live commits after cleanup. Mark WITHDRAWN and clear the balance before crediting
-   the creator. A last possible commit at `lockUntilBlock - 1` expires strictly once
-   `1,440` uncongested blocks have elapsed (`uncongestedElapsed > MAX_REVEAL_BLOCKS`),
-   giving a finite withdrawal bound under the dedicated `RESERVED_BREAK_SANDBOX_GAS`
-   lane if no break succeeds. Top-ups require ACTIVE, pre-expiry height, positive
-   value, and checked accounting; they inherit the original lock and create no extra survival clock.
+   the creator. Because each commit's congestion pause is capped at
+   `MAX_REVEAL_BLOCKS`, a last possible commit at `lockUntilBlock - 1` expires
+   unconditionally no later than **`lockUntilBlock + 2 * MAX_REVEAL_BLOCKS`
+   (`lockUntilBlock + 2,880` blocks)**—even under sustained worst-case
+   congestion—guaranteeing that `withdrawExpiredVault` can NEVER be wedged
+   indefinitely. Top-ups require ACTIVE, pre-expiry height, positive value, and
+   checked accounting; they inherit the original lock and create no extra survival clock.
 6. **Anti-sniping deposit eligibility for shared/co-funded vaults:** Where a
    deployment enables shared or co-funded break-side backing pools on a vault
    (e.g., co-funded attacker-side pools settling on `VaultBroken`), each deposit
@@ -1358,6 +1468,7 @@ interface IBountyVaultRegistry {
 
     event BountyToppedUp(uint64 indexed vaultId, address indexed contributor, uint256 amount, uint256 newTotal);
     event BreakCommitted(uint64 indexed vaultId, uint64 indexed commitId, address indexed claimant, bytes32 commitHash);
+    event RevealFailed(uint64 indexed vaultId, uint64 indexed commitId, address indexed claimant, uint256 slashedAmount, uint64 nextAllowedBlock);
     event VaultBroken(uint64 indexed vaultId, uint16 indexed schemeId, address indexed winner, uint256 payout);
     event VaultWithdrawn(uint64 indexed vaultId, address indexed creator, uint256 amount);
 
@@ -1404,8 +1515,9 @@ interface IBountyVaultRegistry {
     /// store the exact commit.bondPaid, and increment the active counter.
     function commitBreak(uint64 vaultId, bytes32 commitHash) external payable returns (uint64 commitId);
 
-    /// @notice Require ACTIVE, caller-owned matching commit, valid proof, and the §4.3 window.
-    /// @dev Mark BROKEN, settle all slots, refund bonds, escrow bounty until the lock expires.
+    /// @notice Require ACTIVE, caller-owned matching commit, cooldown expiry, and the §4.3 bounded window (hard wall 2,880 blocks).
+    /// @dev On valid proof: mark BROKEN, settle all slots, refund bonds, escrow bounty until lock expires.
+    /// On post-commitment verifier rejection/trap: slash 10% of bondPaid to CONSTITUTIONAL_BURN_SINK, enforce FAILED_REVEAL_COOLDOWN (12 blocks), and emit RevealFailed.
     function revealBreak(
         uint64  vaultId,
         uint64  commitId,
@@ -1413,8 +1525,8 @@ interface IBountyVaultRegistry {
         bytes   calldata proofPayload
     ) external;
 
-    /// @notice Sweep an unresolved commit only after MAX_REVEAL_BLOCKS (1,440) uncongested blocks have elapsed since commitBlock.
-    /// @dev Resolve once; burn 50% (remainder) of commit.bondPaid to CONSTITUTIONAL_BURN_SINK (0x...dEaD),
+    /// @notice Sweep an unresolved commit once uncongestedElapsed > MAX_REVEAL_BLOCKS (unconditionally true past commitBlock + 2,880).
+    /// @dev Resolve once; burn 50% (remainder) of commit.bondRemaining to CONSTITUTIONAL_BURN_SINK (0x...dEaD),
     /// add 40% to bountyBalance, pay 10% to sweeper, and decrement the counter.
     /// Terminal vaults have no unresolved commits.
     function slashExpiredCommit(uint64 vaultId, uint64 commitId) external;
@@ -1438,20 +1550,22 @@ interface IBountyVaultRegistry {
 ```text
 SHADOW (SIGNATURE only under ParamsV1) -- objective gates + 403,200-block unvetoed window --> COMBINER
 COMBINER (SIGNATURE only under ParamsV1) -- additional 180-day exposure + unvetoed window --> ACTIVE
-Any live tier -- canonical SCHEME_WIDE evidence (§5.4) --> QUARANTINED (subject to per-role ANCHOR floor)
-SHADOW / COMBINER / ACTIVE (Stage B+ 0x0012; SHADOW / COMBINER only under 0x0000) -- 17th epoch attestQuarantine (§5.3) --> QUARANTINED
-TIER_2_ANCHOR -- advisory attestQuarantine (§5.3) --> REVERTS UNCONDITIONALLY
-Last per-role ANCHOR -- valid canonical SCHEME_WIDE evidence --> CriticalAnchorBreakAlert (retains TIER_2_ANCHOR)
+Non-anchor live tier -- canonical SCHEME_WIDE evidence (§5.4) --> QUARANTINED
+SHADOW / COMBINER / ACTIVE (Stage B+ active SUBROOT_AND_CHECKPOINT anchor; SHADOW / COMBINER only under 0x0000) -- 17th epoch attestQuarantine (§5.3) --> QUARANTINED
+TIER_2_ANCHOR -- advisory attestQuarantine (§5.3) or ParamsV1 delegate canaries (§5.4) --> REVERTS UNCONDITIONALLY (quarantined ONLY by hard fork under ParamsV1)
+Last per-role ANCHOR (future ParamsVn anchor-evidence upgrades) -- valid canonical SCHEME_WIDE evidence --> CriticalAnchorBreakAlert (retains TIER_2_ANCHOR)
 ```
 
 All edges obey §5.3 and §5.4. `COMBINER` requires `TIER_2_ANCHOR AND NewCipher`.
 `enactGovernedScheme` is strictly restricted to `targetTier == TIER_0_SHADOW`
 (`anchorRoles == 0`). `TIER_2_ANCHOR` is NEVER an optimistic promotion target,
-NEVER installable via `enactGovernedScheme`, and NEVER reachable by advisory
-`attestQuarantine`; installing a `TIER_2_ANCHOR` scheme is permitted **ONLY via
-a hard-fork parameter upgrade (`ParamsVn` in `genesis.go`)** until a formal
-constitutional anchor-admission IIP is ratified. `HASH`-kind promotion out of
-`TIER_0_SHADOW` is explicitly deferred under `ParamsV1` (§5.4).
+NEVER installable via `enactGovernedScheme`, NEVER reachable by advisory
+`attestQuarantine`, and excluded from delegate canaries under `ParamsV1`;
+installing or quarantining a `TIER_2_ANCHOR` scheme under `ParamsV1` is
+permitted **ONLY via a client hard-fork parameter upgrade (`ParamsVn` in
+`genesis.go`)** until a formal constitutional anchor-admission/evidence IIP is
+ratified. `HASH`-kind promotion out of `TIER_0_SHADOW` is explicitly deferred
+under `ParamsV1` (§5.4).
 
 #### 5.2 Normative Enforcement Across `IIP-64`, `IIP-65`, `IIP-66`, and `PluggableCipherAccount`
 
@@ -1464,7 +1578,7 @@ at the executing block height:
 | **`PluggableCipherAccount` (`§3.4` / `§3.5.5`) & `verifyByKeyId` (`§3.5.4`)** | **Rejected on Mainnet (`chainid != 4691`)** *(Allowed on `BunkerNet` `4691` with mandatory `TIER_2_ANCHOR` recovery key)* | **Rejected on Mainnet (`chainid != 4691`)** *(Allowed on `BunkerNet` `4691` with mandatory `TIER_2_ANCHOR` recovery key)* | **Allowed** *(requires mandatory non-OTS `TIER_2_ANCHOR` recovery key)* | **Allowed** *(active and/or recovery anchor; separate recovery key optional)* | **Rejected** *(active auth & `verifyByKeyId` disabled; surviving `TIER_2_ANCHOR` recovery key authorizes rotation)* |
 | **`IIP-64` Single-Key `0x` Account** | Rejected | Rejected | **Allowed** | **Allowed** | **Rejected** (recovery only) |
 | **`IIP-64` 2-of-2 Hybrid Bundle** | Rejected | **Allowed** *(if paired leg is `TIER_2_ANCHOR`)* | **Allowed** | **Allowed** | Quarantined leg disabled; **surviving `ANCHOR` leg authorizes rotation** |
-| **`IIP-65` Staking Bunker & Vault Guard (`§13.8`)** | Rejected | **Rejected under `ParamsV1`** *(and `ParamsV2` conservative single-guard profile; requires future dual-guard fork)* | **Rejected under `ParamsV1`** *(and `ParamsV2` conservative profile)* | **Allowed** | Guard suspended; **90-day delayed recovery enabled** *(gated on backup PQ anchor or `PQ_ONLY` owner per `IIP-65 §13.4`)* |
+| **`IIP-65` Staking Bunker & Vault Guard (`§13.8`)** | Rejected | **Rejected under `ParamsV1`** *(and `ParamsV2` conservative single-guard profile; requires future dual-guard fork)* | **Rejected under `ParamsV1`** *(and `ParamsV2` conservative profile)* | **Allowed** | Guard suspended; **90-day delayed recovery enabled** *(requires a valid `pk2` signature matching the pre-committed `recoveryCommit` per `IIP-65 §13.4`—never bare live `isPQOnly(owner)` or bare classical ECDSA; otherwise the bucket stays frozen)* |
 | **`IIP-66` Validator Root / Consensus (`§2`)** | Rejected | **Rejected under `ParamsV1`** *(single-signature consensus layouts reject two-PQ combiners until a future bundle fork)* | **Rejected** | **Allowed** | **Rejected**; validator rotates to backup `ANCHOR` subkey |
 
 The conservative SLH-DSA anchor floor MUST be `SLH-DSA-SHA2-192s` (NIST
@@ -1477,14 +1591,19 @@ MUST NEVER unilaterally remove or replace a healthy `TIER_2_ANCHOR` leg.
 
 * **Anchor & active-tier protection against advisory / classical quarantine:**
   * `TIER_2_ANCHOR` schemes are **unconditionally immune** to advisory
-    `attestQuarantine` (§5.3 MUST revert for `TIER_2_ANCHOR`). A `TIER_2_ANCHOR`
-    scheme may ONLY transition to `TIER_3_QUARANTINED` via on-chain
-    `SCHEME_WIDE` cryptographic break evidence (§5.4, subject to the per-role
-    surviving `TIER_2_ANCHOR` floor) or a client hard fork.
+    `attestQuarantine` (§5.3 MUST revert for `TIER_2_ANCHOR`) **and** excluded
+    from delegate canaries under `ParamsV1` (`registerDelegateCanaryKey` MUST
+    revert for `TIER_2_ANCHOR`, §5.4). Under `ParamsV1`, a `TIER_2_ANCHOR`
+    scheme may ONLY transition to `TIER_3_QUARANTINED` via a **client hard
+    fork** (retaining §5.3(4)'s immutable per-role surviving `TIER_2_ANCHOR`
+    floor for hard-fork upgrades and any future `ParamsVn` anchor-applicable
+    `SCHEME_WIDE` cryptographic break evidence).
   * Pre-Stage-B `0x0000` (`CLASSICAL_SECP256K1_TRANSITIONAL`) authority MUST
-    NEVER quarantine `TIER_2_ANCHOR` or `TIER_2_ACTIVE` schemes (`attestQuarantine`
-    under `0x0000` MUST revert for any tier other than `TIER_0_SHADOW` or
-    `TIER_1_COMBINER`).
+    NEVER quarantine `TIER_2_ANCHOR` or `TIER_2_ACTIVE` schemes—neither via
+    `attestQuarantine` (which MUST revert under `0x0000` for any tier other than
+    `TIER_0_SHADOW` or `TIER_1_COMBINER`) nor via `0x0000`-authenticated
+    delegate canaries (which MUST NOT count toward the `17`-canary or `8 + 17`
+    thresholds for `TIER_2_ACTIVE`, §5.4).
 
 * **Tier timing (`TIER_TIME`):** Consensus witnesses for height `H` MUST use
   historical parent state `H - 1`; tier transitions executed in `H` affect `H + 1`
@@ -1519,7 +1638,7 @@ without a vote; an ordinary local `VaultBroken` event is not scheme-wide evidenc
 
 1. **Nine-field `IoTeX-IIP67-Quarantine-v3` digest, stateful accumulator, and tier guards.**
    Seven action fields (`schemeId`, `codeHash`, `epoch`, `validatorSetHash`,
-   `quarantineNonce`, deterministic `deadlineBlock = epochEndBlock(epoch)`, and
+   `quarantineNonce`, deterministic `deadlineBlock = GetEpochLastBlockHeight(epoch)`, and
    deterministic `reasonHash = keccak256("IOTEX_IIP67_ADVISORY_QUARANTINE_EPOCH_V1")`)
    plus two deployment-domain fields (`evmChainId` and `CIPHER_REGISTRY_ADDR`)
    follow the literal ASCII tag without a NUL terminator or ABI padding:
@@ -1531,8 +1650,10 @@ without a vote; an ordinary local `VaultBroken` event is not scheme-wide evidenc
        || uint64_be(quarantineNonce) || uint64_be(deadlineBlock)
        || bytes32(reasonHash))
    ```
-   Pinning `deadlineBlock = epochEndBlock(epoch)` (`epoch * 1440`, the inclusive
-   final block height of `epoch`) and `reasonHash =
+   Pinning `deadlineBlock = GetEpochLastBlockHeight(epoch)` (the exact inclusive
+   final block height of `epoch` as computed by `iotex-core`'s `rolldpos`
+   protocol across all sub-epoch regimes; nominally `1,440` blocks per epoch in
+   steady state) and `reasonHash =
    keccak256("IOTEX_IIP67_ADVISORY_QUARANTINE_EPOCH_V1")` inside the nine-field
    `IoTeX-IIP67-Quarantine-v3` layout ensures every delegate attesting for
    `(schemeId, epoch)` signs the exact same on-chain reconstructible 32-byte
@@ -1540,24 +1661,25 @@ without a vote; an ordinary local `VaultBroken` event is not scheme-wide evidenc
    `attestQuarantine(schemeId, epoch, slot, sig)` call, `CipherRegistry` MUST:
    * require `schemeId` to be registered and not already `TIER_3_QUARANTINED`;
    * **revert unconditionally if `tier == TIER_2_ANCHOR`** (`TIER_2_ANCHOR`
-     schemes are strictly immune to advisory `attestQuarantine` and may ONLY be
-     quarantined by on-chain `SCHEME_WIDE` cryptographic break evidence under
-     §5.4 or a client hard fork);
-   * **revert unconditionally if the installed snapshot uses
-     `quarantineAuthAlgId == 0x0000` (`CLASSICAL_SECP256K1_TRANSITIONAL`) and
-     `tier == TIER_2_ACTIVE` (or `TIER_2_ANCHOR`)**—classical transitional
-     authority may NEVER quarantine `TIER_2_ANCHOR` or `TIER_2_ACTIVE` schemes
-     (under `0x0000`, `attestQuarantine` is restricted strictly to
-     `TIER_0_SHADOW` and `TIER_1_COMBINER`);
+     schemes are strictly immune to advisory `attestQuarantine`—and under
+     `ParamsV1` are excluded from delegate canaries as well, so anchors are
+     quarantined ONLY by a client hard fork under `ParamsV1`);
+   * **revert unconditionally if `quarantineAuthAlgId[slot] == 0x0000`
+     (`CLASSICAL_SECP256K1_TRANSITIONAL`) and `tier == TIER_2_ACTIVE` (or
+     `TIER_2_ANCHOR`)**—classical transitional authority may NEVER quarantine
+     `TIER_2_ANCHOR` or `TIER_2_ACTIVE` schemes (under `0x0000`,
+     `attestQuarantine` is restricted strictly to `TIER_0_SHADOW` and
+     `TIER_1_COMBINER`);
    * require `epoch == currentEpoch` (consequently `block.number <=
      deadlineBlock`), `slot < 24`, an active non-zero snapshot entry at `slot`
      (`operatorAddr[slot] != address(0)`), unrevoked/unquarantined live signer
      authority, and `(attestedSlotBitmap[schemeId][epoch][quarantineNonce] &
      (uint32(1) << slot)) == 0` (rejecting duplicate slot attestations and stale
      epochs);
-   * verify `sig` against `slot`'s pinned snapshot key over `D`, set bit
-     `(uint32(1) << slot)` in `attestedSlotBitmap[schemeId][epoch][quarantineNonce]`,
-     increment `attestationCount` (`1..17`), and emit
+   * verify `sig` against `slot`'s pinned snapshot key and
+     `quarantineAuthAlgId[slot]` over `D`, set bit `(uint32(1) << slot)` in
+     `attestedSlotBitmap[schemeId][epoch][quarantineNonce]`, increment
+     `attestationCount` (`1..17`), and emit
      `QuarantineAttested(schemeId, epoch, slot, operatorAddr[slot], attestationCount)`;
    * when `attestationCount == CIRCUIT_BREAKER_QUORUM` (`17` distinct valid
      active slots out of the `17..24` active epoch block-producing delegates
@@ -1583,46 +1705,67 @@ without a vote; an ordinary local `VaultBroken` event is not scheme-wide evidenc
    `operatorAddr[slot] = 0^20` (`address(0)`), `quarantineAuthAlgId[slot] = 0`,
    and `quarantineAuthKeyHash[slot] = 0^32` (`bytes32(0)`, **not**
    `keccak256("")`), and MUST be rejected if referenced by `slot` in
-   `attestQuarantine` or `attestVetoPromotion`. `activeCount` equals the exact
-   count of non-zero active slots in `0..23` and MUST satisfy
-   `17 <= activeCount <= 24` (`24` in steady state, rotated each epoch from the
-   36 consensus delegates, supporting `IIP-66 §1` degraded committees with fixed
-   quorum `17`); all non-zero `operatorAddr` values MUST be distinct. For each
-   active non-zero slot, `quarantineAuthKeyHash[slot] =
+   `attestQuarantine`, `attestVetoPromotion`, or `registerDelegateCanaryKey`.
+   `activeCount` equals the exact count of non-zero active slots in `0..23` and
+   MUST satisfy `17 <= activeCount <= 24` (`24` in steady state, rotated each
+   epoch from the 36 consensus delegates, supporting `IIP-66 §1` degraded
+   committees with fixed quorum `17`); all non-zero `operatorAddr` values MUST
+   be distinct. For each active non-zero slot, `quarantineAuthKeyHash[slot] =
    keccak256(canonicalPublicKeyBytes)`, where classical public keys use 65-byte
-   uncompressed SEC1 encoding and `SLH-DSA-SHA2-192s` uses its canonical 48-byte
-   encoding. The installed stage selects one uniform quarantine-authority role
-   across all active slots. Stage and complete key bytes MUST be authenticated
+   uncompressed SEC1 encoding and `SLH-DSA-SHA2-192s` (`0x0012`) /
+   `SLH-DSA-SHAKE-192s` (`0x0022`) both use their canonical 48-byte encoding
+   (and any future `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR` uses its
+   registered canonical public-key encoding). Pre-Stage-B uses uniform `0x0000`
+   across active slots, whereas Stage B+ binds each active slot to that
+   delegate's `effectiveSubRoot` (`IIP-66 §2`), allowing seamless per-slot
+   cutover from `0x0012` to a surviving `backupSubRoot` (e.g., `0x0022`) if
+   `0x0012` is quarantined. Stage and complete key bytes MUST be authenticated
    snapshot metadata; `validatorSetHash` commits to the selected authority
    projection and MUST NOT be aliased to `nextEpochCommitteeRoot` or a mutable
-   parent-state key lookup. Each `attestQuarantine` / `attestVetoPromotion` call
-   MUST additionally reject currently revoked or quarantined signer authority at
-   execution time; snapshot pinning is not a bypass. Partial `< 17` attestation
-   bitmaps expire automatically at the epoch boundary even if the same identities
-   recur in `epoch + 1`. Stage changes affecting this profile MUST occur at an
-   epoch boundary.
+   parent-state key lookup. Each `attestQuarantine`, `attestVetoPromotion`, or
+   `registerDelegateCanaryKey` call MUST additionally reject currently revoked
+   or quarantined signer authority at execution time; snapshot pinning is not a
+   bypass. Partial `< 17` attestation bitmaps expire automatically at the epoch
+   boundary even if the same identities recur in `epoch + 1`. Stage changes
+   affecting this profile MUST occur at an epoch boundary.
 
-3. **Stage B+ (`QConDualHeight`) signing (`0x0012` pure FIPS 205) and pre-Stage-B transition (`0x0000` EIP-191).**
+3. **Stage B+ (`QConDualHeight`) signing (active `SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR`, initially `0x0012` / backup `0x0022` pure FIPS 205) and pre-Stage-B transition (`0x0000` EIP-191).**
    * **Stage B+ (`QConDualHeight`) signing:** At and after `IIP-66` Stage B
-     (`QConDualHeight`), every active slot in the epoch snapshot MUST select
-     `quarantineAuthAlgId = 0x0012` (`SLH-DSA-SHA2-192s`) and each active
-     delegate's authenticated `consensusSubRootPK` (inactive slots remain
-     `0^20 / 0 / 0^32`). Reject `0x0000` without fallback, including otherwise
-     well-formed attestations created before the boundary. Require `17` distinct
-     active slot attestations in the same epoch using FIPS 205 **pure**
-     `SLH-DSA-SHA2-192s` over the 32-byte `D`, with the exact **22-byte** ASCII
-     context `IoTeX-PQ-Quarantine-v1` (outer FIPS context framing begins
-     `0x00 || 0x16 || ctx`). Reject hash/prehash mode substitutions and consensus
-     XMSS leaf signatures for this backstop. Stage B+ `0x0012` `attestQuarantine`
-     may quarantine `TIER_0_SHADOW`, `TIER_1_COMBINER`, or `TIER_2_ACTIVE`
-     schemes, and **MUST always revert for `TIER_2_ANCHOR`**. Any successor
-     algorithm requires a separately activated profile.
+     (`QConDualHeight`), every active slot in the epoch snapshot MUST bind that
+     delegate's authenticated **`effectiveSubRoot`** (`IIP-66 §2`: primary
+     `consensusSubRootPK` while `subRootAlgID` is an unquarantined
+     `TIER_2_ANCHOR`, automatically cutting over to `backupSubRootPK` such as
+     `0x0022` `SLH-DSA-SHAKE-192s` at `H_q + 1` if `0x0012` is quarantined),
+     with **`quarantineAuthAlgId[slot]` accepted for ANY active, unquarantined
+     `TIER_2_ANCHOR` scheme in `CipherRegistry` whose immutable `anchorRoles`
+     satisfies `(anchorRoles & ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT) != 0`
+     (`0x02`)** (initially `0x0012 = SLH-DSA-SHA2-192s` and backup `0x0022 =
+     SLH-DSA-SHAKE-192s`; inactive slots remain `0^20 / 0 / 0^32`). This ensures
+     `attestQuarantine`, `attestVetoPromotion`, and `registerDelegateCanaryKey`
+     continue operating seamlessly on surviving `backupSubRoot` keys after a
+     `0x0012` quarantine. Reject `0x0000` without fallback, including otherwise
+     well-formed attestations created before the boundary, and reject any slot
+     whose `quarantineAuthAlgId[slot]` is not currently an active
+     `TIER_2_ANCHOR` with `(anchorRoles & ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT) !=
+     0` at execution time. Require `17` distinct active slot attestations in the
+     same epoch, each verified under that slot's pinned
+     `quarantineAuthAlgId[slot]` and public key over the 32-byte `D`—for FIPS
+     205 `SLH-DSA` anchors (`0x0012` and `0x0022`), using FIPS 205 **pure** mode
+     with the exact **22-byte** ASCII context `IoTeX-PQ-Quarantine-v1` (outer
+     FIPS context framing begins `0x00 || 0x16 || ctx`; any future non-FIPS-205
+     `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` anchor added via `ParamsVn` defines
+     its exact domain-separated signing profile in that fork). Reject
+     hash/prehash mode substitutions and consensus XMSS leaf signatures
+     (`ANCHOR_ROLE_CONSENSUS_VOTE`-only schemes) for this backstop. Stage B+
+     `attestQuarantine` may quarantine `TIER_0_SHADOW`, `TIER_1_COMBINER`, or
+     `TIER_2_ACTIVE` schemes, and **MUST always revert for `TIER_2_ANCHOR`**.
    * **Pre-Stage-B (`< QConDualHeight`) transition:** Strictly before `QConDualHeight`
      (including `BunkerNet` prior to Stage B and Stage A `QConGuardHeight`), active
      slots in the snapshot MUST set `quarantineAuthAlgId = 0x0000`
      (`CLASSICAL_SECP256K1_TRANSITIONAL`, intentionally outside the `0x0001..0xFFFF`
      PQ `schemeId` range so it shares a single unified `uint16` field with
-     `0x0012 = SLH-DSA-SHA2-192s` without colliding with `0x0001 = ML-DSA-44`).
+     `0x0012 = SLH-DSA-SHA2-192s` and `0x0022 = SLH-DSA-SHAKE-192s` without
+     colliding with `0x0001 = ML-DSA-44`).
      **Under `0x0000`, `attestQuarantine` is strictly limited to `TIER_0_SHADOW`
      and `TIER_1_COMBINER` and MUST revert unconditionally for `TIER_2_ACTIVE`
      and `TIER_2_ANCHOR`.** For an unambiguous EIP-191 profile, signatures MUST
@@ -1639,16 +1782,19 @@ without a vote; an ordinary local `VaultBroken` event is not scheme-wide evidenc
    When the 17th valid `attestQuarantine` slot attestation lands in `epoch` (or
    when §5.4 automatic `SCHEME_WIDE` quarantine executes), `CipherRegistry`
    transitions `schemeId` immediately to `TIER_3_QUARANTINED`, immutably records
-   **`quarantineEpoch(schemeId) = currentEpoch`** (`>= 1`, `1,440` blocks per
-   epoch; `quarantineEpoch(schemeId)` MUST return `0` for every unregistered or
-   non-quarantined scheme, including a last-per-role `TIER_2_ANCHOR` that emits
-   `CriticalAnchorBreakAlert` without changing tier, as consumed by `IIP-65 §13.2`),
-   and emits `SchemeTierChanged(schemeId, oldTier, TIER_3_QUARANTINED, uint64(block.number))`.
-   *(If `brokenCurrentEpochCanaries[schemeId][epoch] >= CANARY_QUORUM_ASSIST_THRESHOLD`
-   (`8`) when the 17th `attestQuarantine` lands on a non-anchor `SIGNATURE`
-   scheme, `CipherRegistry` additionally sets `schemeBroken = true` and settles
-   any pending `PROMOTION_BOND` as a confirmed `SCHEME_WIDE` canary break under
-   §5.4; otherwise pure advisory quarantine leaves `schemeBroken` unchanged and
+   **`quarantineEpoch(schemeId) = currentEpoch`** (`>= 1`, via `iotex-core`
+   `rolldpos`; `quarantineEpoch(schemeId)` MUST return `0` for every
+   unregistered or non-quarantined scheme, including a last-per-role
+   `TIER_2_ANCHOR` that emits `CriticalAnchorBreakAlert` without changing tier,
+   as consumed by `IIP-65 §13.2`), and emits `SchemeTierChanged(schemeId,
+   oldTier, TIER_3_QUARANTINED, uint64(block.number))`.
+   *(If `eligibleBrokenCurrentEpochCanaries[schemeId][epoch] >=
+   CANARY_QUORUM_ASSIST_THRESHOLD` (`8`) when the 17th `attestQuarantine` lands
+   on a non-anchor `SIGNATURE` scheme—strictly excluding canaries registered
+   under `0x0000` classical authority when `oldTier == TIER_2_ACTIVE`, §5.4—`CipherRegistry`
+   additionally sets `schemeBroken = true` and settles any pending
+   `PROMOTION_BOND` as a confirmed `SCHEME_WIDE` canary break under §5.4;
+   otherwise pure advisory quarantine leaves `schemeBroken` unchanged and
    refunds any pending `PROMOTION_BOND` to the proposer after `windowEndBlock`.)*
    Reject repeated quarantine and all attempts to reactivate that scheme ID.
 
@@ -1671,8 +1817,15 @@ without a vote; an ordinary local `VaultBroken` event is not scheme-wide evidenc
    both restricted strictly to `TIER_0_SHADOW`) has immutable `anchorRoles == 0`;
    every `TIER_2_ANCHOR` scheme installed at genesis or via hard-fork `ParamsVn`
    has immutable `anchorRoles ∈ 0x01..0x07`. Advisory `attestQuarantine` **always
-   reverts** for `TIER_2_ANCHOR`. When §5.4 automatic `SCHEME_WIDE` break
-   evidence targets a `TIER_2_ANCHOR` scheme `S`, `CipherRegistry` reads
+   reverts** for `TIER_2_ANCHOR`, and **delegate canaries do NOT apply to
+   `TIER_2_ANCHOR` under `ParamsV1`** (`registerDelegateCanaryKey` MUST revert
+   for `TIER_2_ANCHOR`, §5.4). Consequently, **under `ParamsV1`, `TIER_2_ANCHOR`
+   schemes are quarantined ONLY via a client hard fork** (never via advisory
+   attestations or on-chain canaries). The per-role surviving `TIER_2_ANCHOR`
+   floor below remains a normative invariant for hard-fork anchor retirements
+   and any future `ParamsVn` protocol upgrade introducing anchor-applicable
+   `SCHEME_WIDE` cryptographic break evidence: when `SCHEME_WIDE` break evidence
+   targets a `TIER_2_ANCHOR` scheme `S`, `CipherRegistry` reads
    `neededRoles = S.anchorRoles` and computes `coveredRoles` as the bitwise union
    of `other.anchorRoles` across all **other** active, unbroken (`!other.Broken`),
    unquarantined (`other.tier == TIER_2_ANCHOR`) schemes registered **strictly
@@ -1704,8 +1857,10 @@ type SandboxContext interface {
     FinalizedHeight() uint64
     // Snapshot is installed before transactions at the epoch boundary (24 fixed slots).
     ActiveDelegateSnapshot() (epoch uint64, setHash [32]byte)
-    SandboxCongestedBlocks() uint64
+    // Per-scheme monotonic congested-block counter (never global across unrelated schemes).
+    SchemeCongestedBlocks(schemeId uint16) uint64
     // isBreakEvidence draws from RESERVED_BREAK_SANDBOX_GAS first; failure makes tx non-includable.
+    // Gas actually consumed by a reverted call stays debited from the block sandbox budget.
     ReserveSandboxGas(limit uint64, isBreakEvidence bool) error
     RefundSandboxGas(unused uint64, isBreakEvidence bool)
 }
@@ -1722,11 +1877,13 @@ These rules supersede affirmative promotion approval and independent qualificati
 
 | Constant | Value / unit |
 |---|---|
-| `N`, `f`, `CANARY_QUARANTINE_THRESHOLD`, `CANARY_QUORUM_ASSIST_THRESHOLD` | `17..24` current-epoch active delegates (`24` nominal, inactive slots `0^20 / 0 / 0^32`), `f = 7`; **`17` distinct current-epoch broken canaries** standalone (or **`8` current-epoch broken canaries + same-epoch `17`-signer `attestQuarantine` quorum** on non-anchor schemes) |
-| `CANARY_READINESS` | `17` distinct current-epoch active delegates with unbroken registered canaries (canary keys expire at cohort end) |
+| `N`, `f`, `CANARY_QUARANTINE_THRESHOLD`, `CANARY_QUORUM_ASSIST_THRESHOLD` | `17..24` current-epoch active delegates (`24` nominal, inactive slots `0^20 / 0 / 0^32`), `f = 7`; **`17` distinct current-epoch broken canaries** standalone (or **`8` current-epoch broken canaries + same-epoch `17`-signer `attestQuarantine` quorum** on non-anchor `SIGNATURE` schemes; `TIER_2_ANCHOR` excluded under `ParamsV1`; `0x0000`-registered canaries excluded for `TIER_2_ACTIVE`) |
+| `CANARY_READINESS` | `17` distinct current-epoch active delegates with unbroken registered canaries (canary keys expire at cohort end; non-anchor `SIGNATURE` schemes only under `ParamsV1`) |
 | `MAX_ACTIVE_QV_VAULTS`, `REGISTRANT_RESERVED_QV_SLOTS` | `128` active qualified vaults per scheme; `32` reserved for original `registrant` (`96` cap for third parties) |
 | `ANCHOR_ROLE_*` floor bits | Immutable `SchemeRecord.anchorRoles`: `CONSENSUS_VOTE (1<<0)`, `SUBROOT_AND_CHECKPOINT (1<<1)`, `COLD_ROOT (1<<2)` |
-| `MAX_VERIFY_GAS_MAINNET`, `MAX_SANDBOX_GAS_PER_BLOCK`, `RESERVED_BREAK_SANDBOX_GAS` | `5,000,000` gas per call; `20,000,000` block cap (`4x`); `5,000,000` reserved break-reveal lane (`1x`) |
+| `MAX_VERIFY_GAS_MAINNET`, `MAX_SANDBOX_GAS_PER_BLOCK`, `RESERVED_BREAK_SANDBOX_GAS` | `5,000,000` gas per call; `20,000,000` block cap (`4x`); `5,000,000` reserved break-reveal lane (`1x`); `MAX_SANDBOX_DEFER_ATTEMPTS_PER_BLOCK = 16` |
+| `MAX_REVEAL_BLOCKS`, `FAILED_REVEAL_COOLDOWN` | `1,440` uncongested blocks per scheme (`2,880`-block hard wall); `12`-block cooldown + `10%` `bondPaid` burn per failed post-commitment reveal |
+| `MAX_ARENA_REGISTRATIONS_PER_BLOCK`, `MAX_ARENA_REGISTRATIONS_PER_EPOCH` | `2` per block burst cap; `8` per epoch cap (plus permissionless idle reclamation with `50%` bond burn after `MIN_LOCK_BLOCKS`) |
 | `GRADUATION_MIN_BLOCKS` | 6,220,800 blocks; 180 nominal days |
 | `MIN_LOCK_BLOCKS` | 1,036,800 blocks; 30 nominal days |
 | `BLOCKS_PER_DAY` | 34,560 at nominal 2.5 seconds/block |
@@ -1756,16 +1913,28 @@ canonicalSeed = SHA256("IoTeX-IIP67-CanonPreimage-v4"
 
 At creation, apply the successful repeated-hash and bit-flip negative sanity calls to canonicalSeed, store its target hash and pin codeHash. Resolution requires raw `m2`, length 1..4096, `m2 != canonicalSeed`, successful HASH evaluations (`a0 == 1`) of both values and equality with the stored target. On valid `revealBreak`, settle locked-until-expiry award custody and automatically quarantine in the same transaction.
 
-**Delegate canaries (strictly current-epoch cohorts; `17` standalone or `8 + 17-quorum` threshold).** `registerDelegateCanaryKey` applies to `SIGNATURE` schemes seeking or holding `COMBINER`/`ACTIVE` and is also available in `SHADOW` to prepare admission. Each authenticated active `IIP-66` epoch delegate reserves and registers at most one dedicated public key per `(schemeId, cohortEpoch, delegateId)` (registration MAY be prepared for `cohortEpoch == currentEpoch` or pre-staged for `currentEpoch + 1` once the next-epoch snapshot is known, anchored at `R + 24`). The registration call is authenticated by that delegate's active consensus identity, not merely possession of the candidate key. Store the immutable 24-slot cohort snapshot `validatorSetHash`, `codeHash`, reserved key, anchor hash, and the two self-test digests. Reuse of a public key within or across cohorts is rejected. Check all four anchored `SelfTest-A/B-v3` calls from §4.2 with `success == true`, two positives and two independent negatives. Reject duplicate identity registrations. Dedicated canary keys MUST NOT sign any external message or claim target; their only allowed signatures are those two self-tests. A cohort has `17..24` active delegate identities (fixed 24-slot snapshot with inactive slots zeroed as `0^20 / 0 / 0^32`, §5.3(2)).
+**Delegate canaries (non-anchor `SIGNATURE` schemes only under `ParamsV1`; strictly current-epoch cohorts; §5.3 snapshot authentication; `17` standalone or `8 + 17-quorum` threshold).**
+* **Anchor exclusion under `ParamsV1`:** Delegate canaries **do NOT apply to `TIER_2_ANCHOR` schemes under `ParamsV1`**: `registerDelegateCanaryKey` MUST revert unconditionally if `scheme.tier == TIER_2_ANCHOR` (and applies strictly to non-anchor `SIGNATURE` schemes in `TIER_0_SHADOW`, `TIER_1_COMBINER`, or `TIER_2_ACTIVE`). Under `ParamsV1`, `TIER_2_ANCHOR` schemes are quarantined **only via a client hard fork**.
+* **Normative §5.3 snapshot authentication:** Each authenticated active `IIP-66` epoch delegate reserves and registers at most one dedicated canary public key per `(schemeId, cohortEpoch, delegateId)` (registration MAY be prepared for `cohortEpoch == currentEpoch` or pre-staged for `currentEpoch + 1` once the next-epoch snapshot is installed, anchored at `R + 24`). `registerDelegateCanaryKey` **MUST be authenticated using the exact §5.3 epoch-start 24-slot snapshot key (`operatorAddr[slot]`, `quarantineAuthAlgId[slot]`, `quarantineAuthKeyHash[slot]`) and signing profile**—active `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR` (`effectiveSubRoot`, initially `0x0012` or surviving `backupSubRoot` `0x0022`) pure FIPS 205 with context `IoTeX-PQ-Quarantine-v1` at and after `QConDualHeight`, or `0x0000` EIP-191 strictly prior to `QConDualHeight`—over the canonical domain-separated registration digest:
+  ```text
+  D_canaryReg = SHA256("IoTeX-IIP67-CanaryReg-v4"
+      || uint64_be(evmChainId) || bytes20(CIPHER_REGISTRY_ADDR)
+      || uint16_be(schemeId) || bytes32(codeHash)
+      || uint64_be(cohortEpoch) || bytes32(validatorSetHash)
+      || uint8(slot) || uint64_be(delegateId)
+      || keccak256(canaryPubKey) || uint64_be(anchorBlock))
+  ```
+  Reject inactive slots (`operatorAddr[slot] == address(0)`), revoked/quarantined signer authority at execution time, or mismatched snapshot bindings; never accept mere possession of the candidate key as registration authority. Store the immutable 24-slot cohort snapshot `validatorSetHash`, authenticating `authAlgId = quarantineAuthAlgId[slot]`, `codeHash`, reserved key, anchor hash, and the two self-test digests. Reuse of a public key within or across cohorts is rejected. Check all four anchored `SelfTest-A/B-v3` calls from §4.2 with `success == true`, two positives and two independent negatives. Reject duplicate identity registrations. Dedicated canary keys MUST NOT sign any external message or claim target; their only allowed signatures are those two self-tests. A cohort has `17..24` active delegate identities (fixed 24-slot snapshot with inactive slots zeroed as `0^20 / 0 / 0^32`, §5.3(2)).
+* **Prohibition of `0x0000`-authenticated canaries for `TIER_2_ACTIVE` quarantine:** Any canary registered under `authAlgId == 0x0000` (`CLASSICAL_SECP256K1_TRANSITIONAL`) **MUST NEVER count toward the `17`-canary standalone threshold (`CANARY_QUARANTINE_THRESHOLD`) or the `8 + 17` quorum-assisted threshold (`CANARY_QUORUM_ASSIST_THRESHOLD`) for quarantining a `TIER_2_ACTIVE` scheme** (even if a scheme promoted to `TIER_2_ACTIVE` mid-epoch). Only canaries authenticated by an active Stage B+ `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR` (`authAlgId != 0x0000`) count toward `TIER_2_ACTIVE` canary quarantine thresholds.
 
-**Canary cohort expiry:** Normatively, **ONLY the current-epoch delegate cohort (`cohortEpoch == currentEpoch`) is active and eligible for canary break evidence or `CANARY_READINESS`**. All canary keys for `cohortEpoch` **expire automatically at the end of `cohortEpoch` (`currentEpoch > cohortEpoch`)**—historical or unstaked past-epoch canary cohorts MUST NEVER be accepted by `commitCanaryBreak`, `revealCanaryBreak`, or `MODE_SIG_CANARY_BACKED` vaults, and any untriggered sub-threshold canary break count from an expired epoch never carries over. Unresolved pre-expiry canary commitments whose `cohortEpoch` rolls over before reveal MAY reclaim their `bondPaid` in full without slash.
+**Canary cohort expiry:** Normatively, **ONLY the current-epoch delegate cohort (`cohortEpoch == currentEpoch`) is active and eligible for canary break evidence or `CANARY_READINESS`**. All canary keys for `cohortEpoch` **expire automatically at the end of `cohortEpoch` (`currentEpoch > cohortEpoch`)**—historical or unstaked past-epoch canary cohorts MUST NEVER be accepted by `commitCanaryBreak`, `revealCanaryBreak`, or `MODE_SIG_CANARY_BACKED` vaults, and any untriggered sub-threshold canary break count from an expired epoch never carries over. Unresolved pre-expiry canary commitments whose `cohortEpoch` rolls over before reveal MAY reclaim their `bondRemaining` in full without slash.
 
-`revealCanaryBreak` draws from the dedicated per-block `RESERVED_BREAK_SANDBOX_GAS` lane (§3.2(5)) and requires `cohortEpoch == currentEpoch`, a caller-bound commitment, exact key/cohort identity, a fresh target distinct from both self-test digests, and successful pinned `VERIFY` returning `a0 == 1`. Its target is `SHA256` of literal `IoTeX-IIP67-CanaryTarget-v4`, `uint64_be(evmChainId)`, `bytes20(CIPHER_REGISTRY_ADDR)`, `uint16_be(schemeId)`, `bytes32(codeHash)`, `uint64_be(cohortEpoch)`, `bytes32(cohortSetHash)`, `uint64_be(delegateId)`, and `bytes20(claimant)`, in that order. Its commitment is `SHA256` of literal `IoTeX-IIP67-CanaryCommit-v4`, that target, `bytes32(salt)`, `uint32_be(proofLength)`, and exact proof bytes. Enforce registered signature bounds before decoding. Require minimum delay `block.number >= commitBlock + 24`, uncongested reveal window `uncongestedElapsed <= MAX_REVEAL_BLOCKS` (`1,440` uncongested blocks per §3.2(5) / §4.3), exact quadratic bonds, and at most 16 live slots per canary; forbid duplicate live claimant slots, and prune expired entries (`uncongestedElapsed > 1,440`) before admission. Refund the winning and live losing bonds; for expired canary slots within the cohort, credit 10% (`floor(bondPaid / 10)`) to the sweeper and 90% (remainder) to `CONSTITUTIONAL_BURN_SINK` (`0x000000000000000000000000000000000000dEaD`) as an irrecoverable anti-Sybil burn. Termination resolves all slots. Forged or expired canaries cannot acquire new commitments.
+`revealCanaryBreak` draws from the dedicated per-block `RESERVED_BREAK_SANDBOX_GAS` lane (§3.2(5)) and requires `cohortEpoch == currentEpoch`, a caller-bound commitment, exact key/cohort identity, a fresh target distinct from both self-test digests, cooldown expiry (`lastFailedRevealBlock == 0 || block.number >= lastFailedRevealBlock + FAILED_REVEAL_COOLDOWN`), and successful pinned `VERIFY` returning `a0 == 1`. Its target is `SHA256` of literal `IoTeX-IIP67-CanaryTarget-v4`, `uint64_be(evmChainId)`, `bytes20(CIPHER_REGISTRY_ADDR)`, `uint16_be(schemeId)`, `bytes32(codeHash)`, `uint64_be(cohortEpoch)`, `bytes32(cohortSetHash)`, `uint64_be(delegateId)`, and `bytes20(claimant)`, in that order. Its commitment is `SHA256` of literal `IoTeX-IIP67-CanaryCommit-v4`, that target, `bytes32(salt)`, `uint32_be(proofLength)`, and exact proof bytes. Enforce registered signature bounds before decoding. Require minimum delay `block.number >= commitBlock + 24`, per-scheme bounded uncongested reveal window `uncongestedElapsed = (block.number - commitBlock) - min(schemeCongestedBlocks[schemeId] - commitCongestedBaseline, MAX_REVEAL_BLOCKS) <= MAX_REVEAL_BLOCKS` (`1,440` uncongested blocks; absolute hard expiry wall `commitBlock + 2,880` blocks per §3.2(5) / §4.3), exact quadratic bonds, and at most 16 live slots per canary; forbid duplicate live claimant slots, and prune expired entries (`uncongestedElapsed > 1,440`) before admission. A post-commitment verifier rejection or trap executes the same non-reverting failed-reveal penalty as §4.3 (`10%` of `bondPaid` slashed to `CONSTITUTIONAL_BURN_SINK`, `FAILED_REVEAL_COOLDOWN = 12`-block cooldown, slot closed if `bondRemaining == 0`, consumed sandbox gas retained). Refund the winning and live losing `bondRemaining`; for expired canary slots within the cohort, credit 10% (`floor(bondRemaining / 10)`) to the sweeper and 90% (remainder) to `CONSTITUTIONAL_BURN_SINK` (`0x000000000000000000000000000000000000dEaD`) as an irrecoverable anti-Sybil burn. Termination resolves all slots. Forged or expired canaries cannot acquire new commitments.
 
-Count each `(cohortEpoch == currentEpoch, delegateId)` at most once (whether broken directly via `revealCanaryBreak` or via a `MODE_SIG_CANARY_BACKED` vault `revealBreak`), never counting two keys for one delegate or combining distinct epochs. **Eight unstaked or historical canary keys—or eight current-epoch canary keys alone—MUST NEVER act as a standalone kill switch on `TIER_2_ACTIVE` (or on `TIER_0_SHADOW` / `TIER_1_COMBINER`)**:
-1. Fewer than `17` broken current-epoch canaries without the `17`-signer advisory quorum emit individual `CanaryBroken` events and remove those broken keys from `CANARY_READINESS` (`17` unbroken active current-epoch canaries), without setting `schemeBroken` or quarantining the scheme.
-2. **Standalone canary `SCHEME_WIDE` quarantine (`CANARY_QUARANTINE_THRESHOLD = 17`):** Reaching **`17` distinct broken current-epoch delegate canaries** in `currentEpoch` sets `schemeBroken = true`, cancels any pending promotion (awarding `PROMOTION_BOND` once to the 17th breaker), and triggers automatic `TIER_3_QUARANTINED` immediately without requiring `attestQuarantine`.
-3. **Quorum-assisted canary `SCHEME_WIDE` quarantine (`CANARY_QUORUM_ASSIST_THRESHOLD = 8` + `17`-signer `attestQuarantine` quorum):** Reaching **`>= 8` distinct broken current-epoch delegate canaries** PLUS the **same-epoch `17`-signer `attestQuarantine` advisory quorum** (§5.3, requiring Stage B+ `0x0012` authority for `TIER_2_ACTIVE`; `0x0000` is strictly barred from `TIER_2_ACTIVE` and `TIER_2_ANCHOR`, and `attestQuarantine` is strictly barred from `TIER_2_ANCHOR`) sets `schemeBroken = true`, awards any pending `PROMOTION_BOND` once to the 8th current-epoch canary breaker, and transitions the non-anchor scheme to `TIER_3_QUARANTINED`.
+Count each `(cohortEpoch == currentEpoch, delegateId)` at most once (whether broken directly via `revealCanaryBreak` or via a `MODE_SIG_CANARY_BACKED` vault `revealBreak`), never counting two keys for one delegate, never combining distinct epochs, and strictly excluding any canary with `authAlgId == 0x0000` when evaluating `TIER_2_ACTIVE` quarantine thresholds. **Eight unstaked or historical canary keys—or eight current-epoch canary keys alone—MUST NEVER act as a standalone kill switch on `TIER_2_ACTIVE` (or on `TIER_0_SHADOW` / `TIER_1_COMBINER`)**:
+1. Fewer than `17` eligible broken current-epoch canaries without the `17`-signer advisory quorum emit individual `CanaryBroken` events and remove those broken keys from `CANARY_READINESS` (`17` unbroken active current-epoch canaries), without setting `schemeBroken` or quarantining the scheme.
+2. **Standalone canary `SCHEME_WIDE` quarantine (`CANARY_QUARANTINE_THRESHOLD = 17`):** Reaching **`17` distinct eligible broken current-epoch delegate canaries** in `currentEpoch` on a non-anchor `SIGNATURE` scheme (requiring `authAlgId != 0x0000` for `TIER_2_ACTIVE`) sets `schemeBroken = true`, cancels any pending promotion (awarding `PROMOTION_BOND` once to the 17th breaker), and triggers automatic `TIER_3_QUARANTINED` immediately without requiring `attestQuarantine`.
+3. **Quorum-assisted canary `SCHEME_WIDE` quarantine (`CANARY_QUORUM_ASSIST_THRESHOLD = 8` + `17`-signer `attestQuarantine` quorum):** Reaching **`>= 8` distinct eligible broken current-epoch delegate canaries** (requiring `authAlgId != 0x0000` for `TIER_2_ACTIVE`) PLUS the **same-epoch `17`-signer `attestQuarantine` advisory quorum** (§5.3, requiring Stage B+ active `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR` authority such as `0x0012` or surviving `backupSubRoot` `0x0022` for `TIER_2_ACTIVE`; `0x0000` is strictly barred from `TIER_2_ACTIVE` and `TIER_2_ANCHOR`, and both canaries and `attestQuarantine` are barred from `TIER_2_ANCHOR` under `ParamsV1`) sets `schemeBroken = true`, awards any pending `PROMOTION_BOND` once to the 8th eligible current-epoch canary breaker, and transitions the non-anchor scheme to `TIER_3_QUARANTINED`.
 
 **Automatic quarantine and ordering (per-role anchor survival floor).** On `SCHEME_WIDE` break evidence, set historical `schemeBroken = true`, freeze qualified exposure, and emit evidence identity and block. Transition any nonterminal scheme to `TIER_3_QUARANTINED` in the executing transaction, recording immutable `quarantineEpoch(schemeId) = currentEpoch`, without signatures or delegate vote—subject to the **per-role surviving `TIER_2_ANCHOR` floor** of §5.3(4). Specifically, if the scheme is a `TIER_2_ANCHOR` and any anchor role bit in immutable `S.anchorRoles` (`ANCHOR_ROLE_CONSENSUS_VOTE`, `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT`, `ANCHOR_ROLE_COLD_ROOT`) would not remain covered by at least one other active, unbroken (`!other.Broken`) `TIER_2_ANCHOR` registered **strictly prior to the current block** (`other.registeredBlock < block.number`), automatic quarantine MUST retain `S`'s `TIER_2_ANCHOR` tier (`quarantineEpoch(S)` remains `0`) and emit `CriticalAnchorBreakAlert(schemeId)` without reverting valid evidence, custody settlement, or `schemeBroken = true`. The constitutional guard is not a claim that a broken anchor remains cryptographically safe. Every consumer reads the resulting tier on its next execution, including later transactions in the same block. Earlier completed transactions are not undone. Quarantine is terminal; repeat evidence cannot duplicate awards. Existing vault proofs, cleanup, escrow release and withdrawals remain executable using pinned code. Only a surviving unquarantined anchor can unilaterally rotate out a quarantined companion; a new combiner can never remove its anchor.
 
@@ -1800,10 +1969,10 @@ D_veto = SHA256("IoTeX-IIP67-PromotionVeto-v4"
     || uint64_be(epoch) || bytes32(validatorSetHash)
     || uint64_be(proposalNonce) || uint8(targetTier)
     || bytes32(reproBuildHash) || uint64_be(windowEndBlock)
-    || uint64_be(min(epochEndBlock(epoch), windowEndBlock - 1))
+    || uint64_be(min(GetEpochLastBlockHeight(epoch), windowEndBlock - 1))
     || bytes32(keccak256("IOTEX_IIP67_PREDICATE_SELECTIVITY_VETO_EPOCH_V1")))
 ```
-authenticated under the exact §5.3 epoch-start 24-slot snapshot and signing profile (`0x0012` pure FIPS 205 context `IoTeX-PQ-Quarantine-v1` at and after `QConDualHeight`; `0x0000` EIP-191 strictly prior to `QConDualHeight`). `CipherRegistry` MUST require an active pending proposal on `schemeId`, `block.number < windowEndBlock`, `epoch == currentEpoch`, `slot < 24`, active non-zero unrevoked snapshot identity at `slot`, and `(vetoSlotBitmap[schemeId][proposalNonce][epoch] & (uint32(1) << slot)) == 0`; record the slot bit, increment `vetoAttestationCount`, and emit `PromotionVetoAttested(schemeId, epoch, slot, operatorAddr[slot], vetoAttestationCount)`. Duplicate slots, stale epochs/snapshots, or signatures from previous proposals revert; partial `< 17` bitmaps expire at the epoch boundary. Cryptanalytic suspicion uses advisory `attestQuarantine`; preference is not an authorized veto reason, and concrete off-chain defect report publication remains an honest-quorum obligation. On the **17th** unique valid slot attestation in the same `epoch` while `block.number < windowEndBlock`, `CipherRegistry` atomically cancels the proposal and locks 100% of `PROMOTION_BOND` to `CONSTITUTIONAL_BURN_SINK` (`0x000000000000000000000000000000000000dEaD`) until its original `windowEndBlock` (irrecoverable upon release, never rebated to signers or the proposer). Resubmission requires a new `proposalNonce` and bond; the scheme's immutable code cannot change.
+authenticated under the exact §5.3 epoch-start 24-slot snapshot and signing profile (any active `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR` matching each slot's `effectiveSubRoot` / `quarantineAuthAlgId[slot]`—initially `0x0012` or surviving `backupSubRoot` `0x0022` in pure FIPS 205 context `IoTeX-PQ-Quarantine-v1` at and after `QConDualHeight`; `0x0000` EIP-191 strictly prior to `QConDualHeight`). `CipherRegistry` MUST require an active pending proposal on `schemeId`, `block.number < windowEndBlock`, `epoch == currentEpoch`, `slot < 24`, active non-zero unrevoked snapshot identity at `slot`, and `(vetoSlotBitmap[schemeId][proposalNonce][epoch] & (uint32(1) << slot)) == 0`; record the slot bit, increment `vetoAttestationCount`, and emit `PromotionVetoAttested(schemeId, epoch, slot, operatorAddr[slot], vetoAttestationCount)`. Duplicate slots, stale epochs/snapshots, or signatures from previous proposals revert; partial `< 17` bitmaps expire at the epoch boundary. Cryptanalytic suspicion uses advisory `attestQuarantine`; preference is not an authorized veto reason, and concrete off-chain defect report publication remains an honest-quorum obligation. On the **17th** unique valid slot attestation in the same `epoch` while `block.number < windowEndBlock`, `CipherRegistry` atomically cancels the proposal and locks 100% of `PROMOTION_BOND` to `CONSTITUTIONAL_BURN_SINK` (`0x000000000000000000000000000000000000dEaD`) until its original `windowEndBlock` (irrecoverable upon release, never rebated to signers or the proposer). Resubmission requires a new `proposalNonce` and bond; the scheme's immutable code cannot change.
 
 At `block.number >= windowEndBlock`, anyone may call `finalizePromotion`. Recheck unbroken identity (`!schemeBroken`), `kind == SIGNATURE`, source tier, and current-epoch `CANARY_READINESS` (`>= 17` unbroken current-epoch canaries) against the current snapshot (including epoch changes); elapsed exposure cannot decrease absent a recorded disqualifying event. Promotion and refund to the stored proposer are atomic. At equality (`block.number == windowEndBlock`) `attestVetoPromotion` is closed and `finalizePromotion` is open. A readiness failure keeps the proposal pending, without resetting the window or accepting an affirmative approval; registering current-epoch cohort keys can restore readiness. After one additional `403,200`-block grace interval, anyone may call `expirePromotion`, refunding `PROMOTION_BOND` to the proposer without promoting. This avoids indefinite bond custody on permanent readiness loss. A subsequent `SCHEME_WIDE` break can still quarantine but cannot recover an already refunded proposal bond. Pure advisory `attestQuarantine` (`< 8` broken current-epoch canaries) cancels a pending proposal and refunds `PROMOTION_BOND` to the proposer no earlier than its original `windowEndBlock`; quorum-assisted canary quarantine (`>= 8` broken current-epoch canaries + `17`-signer `attestQuarantine`) awards `PROMOTION_BOND` to the 8th current-epoch canary breaker.
 
@@ -1817,14 +1986,15 @@ Validate before effects or revert the full transaction including automatic clean
 
 | Transition | Source -> destination | Ledger transfer |
 |---|---|---|
-| Arena scheme registration / bond unlock | `0x8000..0xFFFF` on `BunkerNet` (`<= 2`/block, 24-block sender cooldown) | Register: external -> `D` and `A_bond`; after `MIN_LOCK_BLOCKS`: `A_bond` -> registrant `C` |
+| Arena scheme registration / bond unlock / idle reclamation | `0x8000..0xFFFF` on `BunkerNet` (`<= 2`/block, `<= 8`/epoch, 24-block sender cooldown) | Register: external -> `D` and `A_bond`; after `MIN_LOCK_BLOCKS` with `>= 1` qualified vault: `A_bond` -> registrant `C` (ID retained); with zero qualified vaults (idle reclamation / surrender): ID returned to free pool, `50%` `A_bond` -> `CONSTITUTIONAL_BURN_SINK` `C`, plus `10%` caller `C` + `40%` registrant `C` (or `50%` registrant `C` on voluntary surrender) |
 | Vault creation / top-up | Eligible ACTIVE vault | external -> `D` and `B`, equal amounts |
 | Commit admission | Live slot | external -> `D` and `U`, exact quadratic bond |
-| Valid ordinary vault break | ACTIVE -> BROKEN; `VAULT_LOCAL` leaves `P_bond` & other vaults untouched; `SCHEME_WIDE` (or `17th` current-epoch canary via `SIG_CANARY_BACKED`) triggers quarantine | `U` -> `C` for winner/live losers; expired `U` (`uncongestedElapsed > 1,440`) -> 50% (remainder) `CONSTITUTIONAL_BURN_SINK` `C` + 40% `B` + 10% (`floor(U/10)`) caller `C`; all `B` -> `E` until original lock |
-| Current-epoch canary proof (`< 17` without 17-quorum) | Unbroken current-epoch canary -> broken | Resolve slot bonds (cohort-rollover unrevealed bonds -> committer `C`); remove key from `CANARY_READINESS`; no scheme-tier change |
-| `17th` current-epoch canary / `8th+` canary + `17`-signer `attestQuarantine` / canonical hash proof | Live scheme -> `QUARANTINED` (`quarantineEpoch = currentEpoch`) or per-role anchor-floor alert (`CriticalAnchorBreakAlert`) | Pending `P_bond` -> breaker `E`/`C` once; `schemeBroken = true`; no other bounty confiscation |
-| Expired ordinary commit (`uncongestedElapsed > 1,440`) | Unresolved -> resolved | `U` -> 10% (`floor(U/10)`) sweeper `C` + 40% (`floor(4*U/10)`) `B` + 50% (remainder) `CONSTITUTIONAL_BURN_SINK` `C` |
-| Expired canary commit (`uncongestedElapsed > 1,440` within `cohortEpoch`) | Unresolved -> resolved | `U` -> 10% (`floor(U/10)`) sweeper `C` + 90% (remainder) `CONSTITUTIONAL_BURN_SINK` `C` |
+| Failed post-commitment reveal (`revealBreak` / `revealCanaryBreak`) | Live slot (cooldown `12` blocks; slot closed if `bondRemaining == 0`) | `U` -> `min(bondRemaining, floor(bondPaid/10))` (`10%`) `CONSTITUTIONAL_BURN_SINK` `C`; consumed sandbox gas stays debited |
+| Valid ordinary vault break | ACTIVE -> BROKEN; `VAULT_LOCAL` leaves `P_bond` & other vaults untouched; `SCHEME_WIDE` (or `17th` eligible current-epoch canary via `SIG_CANARY_BACKED`) triggers quarantine | `U` (`bondRemaining`) -> `C` for winner/live losers; expired `U` (`uncongestedElapsed > 1,440`; hard wall `2,880`) -> 50% (remainder) `CONSTITUTIONAL_BURN_SINK` `C` + 40% `B` + 10% (`floor(bondRemaining/10)`) caller `C`; all `B` -> `E` until original lock |
+| Current-epoch canary proof (`< 17` without 17-quorum) | Unbroken current-epoch canary -> broken | Resolve slot bonds (`bondRemaining`; cohort-rollover unrevealed bonds -> committer `C`); remove key from `CANARY_READINESS`; no scheme-tier change |
+| `17th` eligible current-epoch canary / `8th+` eligible canary + `17`-signer `attestQuarantine` / canonical hash proof | Non-anchor live scheme -> `QUARANTINED` (`quarantineEpoch = currentEpoch`) (or per-role anchor-floor `CriticalAnchorBreakAlert` under future `ParamsVn` anchor-evidence upgrades) | Pending `P_bond` -> breaker `E`/`C` once; `schemeBroken = true`; no other bounty confiscation |
+| Expired ordinary commit (`uncongestedElapsed > 1,440`; hard wall `2,880`) | Unresolved -> resolved | `U` (`bondRemaining`) -> 10% (`floor(bondRemaining/10)`) sweeper `C` + 40% (`floor(4*bondRemaining/10)`) `B` + 50% (remainder) `CONSTITUTIONAL_BURN_SINK` `C` |
+| Expired canary commit (`uncongestedElapsed > 1,440` within `cohortEpoch`; hard wall `2,880`) | Unresolved -> resolved | `U` (`bondRemaining`) -> 10% (`floor(bondRemaining/10)`) sweeper `C` + 90% (remainder) `CONSTITUTIONAL_BURN_SINK` `C` |
 | Mature award / locked refund | Escrow -> released | `E` -> stored beneficiary `C` (or `CONSTITUTIONAL_BURN_SINK` `C` for veto) |
 | Expired vault withdrawal | ACTIVE -> WITHDRAWN, no live slots | `B` -> creator `C` |
 | Proposal (`SIGNATURE` only under `ParamsV1`) | SHADOW/COMBINER -> pending same tier | external -> `D` and `P_bond` |
@@ -1835,7 +2005,7 @@ Validate before effects or revert the full transaction including automatic clean
 | Pull payment | Credit -> paid | `C` -> `P` |
 | Any rejected call (or non-includable sandbox-budget skip) | Identical pre-state | No transfer, no events or counter changes |
 
-These transitions activate as version 4 (with Draft 5–7 refinements: `VAULT_LOCAL` non-propagation and exclusion from promotion integrals, `MODE_SIG_CANARY_BACKED` canary-backed promotion exposure, deferred `HASH` promotion under `ParamsV1`, registrant-reserved QV slots, anti-sniping deposit eligibility, 48 KiB zero-allocation ABI pre-validation, stateful `attestQuarantine` / `attestVetoPromotion` accumulators, fixed 24-slot `validatorSetHash`, immutable `SchemeRecord.anchorRoles` per-role surviving anchor floor, `TIER_2_ANCHOR` advisory immunity, `0x0000` active/anchor quarantine prohibition, and current-epoch `17` / `8 + 17` canary thresholds). Historical v1/v3 commitments retain their old validation rules and cannot be reinterpreted as v4 canary evidence. New local claims preserve existing v3 transcript encodings. New canary and canonical-preimage domains are explicitly v4. The `0x64000B` `IIP-64` dispatch address applies once `IIP-64` activates; the sandbox remains `0x67000C`.
+These transitions activate as version 4 (with Draft 5–8 refinements: `VAULT_LOCAL` non-propagation and exclusion from promotion integrals, `MODE_SIG_CANARY_BACKED` canary-backed promotion exposure, deferred `HASH` promotion under `ParamsV1`, registrant-reserved QV slots, anti-sniping deposit eligibility, 48 KiB zero-allocation ABI pre-validation, stateful `attestQuarantine` / `attestVetoPromotion` accumulators supporting any active `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `TIER_2_ANCHOR` `effectiveSubRoot`, fixed 24-slot `validatorSetHash`, `GetEpochLastBlockHeight(epoch)` deadline pinning, immutable `SchemeRecord.anchorRoles` per-role surviving anchor floor, `TIER_2_ANCHOR` advisory and `ParamsV1` canary immunity, §5.3 snapshot authentication for `registerDelegateCanaryKey` with `0x0000` excluded from `TIER_2_ACTIVE` quarantine thresholds, per-scheme bounded congestion pause capped at `2 * MAX_REVEAL_BLOCKS = 2,880` blocks with reverted sandbox gas retention and failed-reveal bond slashing/cooldown, proposer deferral cap, and `MAX_ARENA_REGISTRATIONS_PER_EPOCH = 8` with permissionless 50%-burn idle arena ID reclamation). Historical v1/v3 commitments retain their old validation rules and cannot be reinterpreted as v4 canary evidence. New local claims preserve existing v3 transcript encodings. New canary and canonical-preimage domains are explicitly v4. The `0x64000B` `IIP-64` dispatch address applies once `IIP-64` activates; the sandbox remains `0x67000C`.
 
 ---
 
@@ -1902,9 +2072,11 @@ These transitions activate as version 4 (with Draft 5–7 refinements: `VAULT_LO
   IoTeX Mainnet, `BunkerEvolutionHeight` (`0x67000C`, `CipherRegistry` `0x670001`,
   `BountyVaultRegistry` `0x670002`, and `PluggableCipherAccount` direct `0x670001`
   verification) requires only `IIP-60` and `IIP-61` and is **independent of
-  `IIP-64` and `IIP-65`** (consuming `IIP-66 §6.1`'s `0x0012` epoch snapshot if
-  `Height >= QConDualHeight`, or the `0x0000` transitional snapshot prior to
-  `QConDualHeight`). Downstream consumer wiring activates at each consumer's own
+  `IIP-64` and `IIP-65`** (consuming `IIP-66 §6.1`'s active
+  `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT` `effectiveSubRoot` epoch snapshot—initially
+  `0x0012`, cutting over to surviving `backupSubRoot` such as `0x0022` upon
+  `0x0012` quarantine—if `Height >= QConDualHeight`, or the `0x0000`
+  transitional snapshot prior to `QConDualHeight`). Downstream consumer wiring activates at each consumer's own
   fork height (`IIP-64` `0x64000B` / `Type 0x05` two-byte `uint16` `schemeId`
   envelopes at `IIP64ActivationHeight`; `IIP-65 §13.8` registry checks at
   `QSBHarmonizeHeight`). Historical envelopes MUST retain historical decoding;
@@ -1950,10 +2122,11 @@ hardfork gates, or protocol prerequisites in `## Specification`.)*
 Under IoTeX's phased PQAI migration planning (`100-Day End-to-End PQAI Sprint`,
 targeted across `Dec 2026 – March 2027`):
 
-* **Phase I (Days 1–30 · Dec 2026):** `IIP-66` Pure-Hash Consensus & P2P Hardening (Mainnet).
-* **Phase II (Days 31–55 · Jan 2027):** `BunkerNet` Parallel Network Launch (`IIP-67`), running continuously alongside Mainnet as a permanent zero-value adversarial proving ground.
-* **Phase III (Days 56–80 · Feb 2027):** `IIP-65` & `IIP-68` PQAI Assets & `BountyGuard` Buckets (Mainnet), anchoring canonical Mainnet real-value staking-bucket bounties.
-* **Phase IV (Days 81–100 · By March 2027):** `IIP-64` PQAI Accounts (`0x64000B` modular verifier, `Type 0x05`, `EIP-7702` key guard, relayer-sponsored gasless ZK cold-wallet rescue `registerWithProof`) — End-to-End Mainnet Activation.
+* **Phase I (Days 1–30 · Dec 2026):** `IIP-65` Stage 1 (`QSBHeight`, standalone Class B `SLH-DSA-SHA2-192s` staking bucket guards) + `IIP-66` Stage A & Stage B hybrid consensus (`QConGuardHeight` / `QConDualHeight` dual `ECDSA ∧ XMSS` Roll-DPoS endorsements, hourly `SLH-DSA` epoch checkpoints, and `/iotex-pqtls/1.0.0` P2P hardening on Mainnet).
+* **Phase II (Days 31–55 · Jan 2027):** `BunkerNet` Parallel Network Launch (`IIP-67`, `chainid 4691`, running continuously alongside Mainnet as a permanent zero-value adversarial proving ground) + Mainnet `CipherRegistry` (`0x670001`), `BountyVaultRegistry` (`0x670002`), and `RV64IM` sandbox (`0x67000C`) activation at `BunkerEvolutionHeight`.
+* **Phase III (Days 56–80 · Feb 2027):** Bunker Mode rollout + `IIP-68` `BountyGuard` staking-bucket bounties on Mainnet, anchoring real-value `IOTX` economic resilience against live `CipherRegistry` tiers.
+* **Phase IV (Days 81–100 · By March 2027):** `IIP-64` PQAI Accounts (`IIP64ActivationHeight`: `0x64000B` modular verifier, `PQKeyRegistry` `0x640001`, `Type 0x05`, `EIP-7702` key guard, relayer-sponsored gasless ZK cold-wallet rescue `registerWithProof`) + `IIP-65` Stage 2 (`QSBHarmonizeHeight`: `BucketGuardV2`, `recoveryCommit`, Class A Co-Custody Vaults, and live `CipherRegistry` harmonization) — End-to-End Mainnet Activation.
+* **Post-Sprint:** `IIP-66` Stage C (`QConPureHeight`) pure-hash consensus cutover on Mainnet once committee readiness and backup-anchor (`0x0022` / `0x0032`) registration thresholds are satisfied.
 
 Any phase whose normative prerequisites or conformance gates remain incomplete
 MUST defer activation rather than weakening security invariants.
@@ -1983,15 +2156,26 @@ Implementations MUST pass these normative conformance cases before activation:
    `RESERVED_BREAK_SANDBOX_GAS == 1 * MAX_VERIFY_GAS_*` admitting `revealBreak` /
    `revealCanaryBreak` / `proveHashCollision` even when ordinary calls saturate
    the `3 * MAX_VERIFY_GAS_*` general pool, non-includable block rejection (zero
-   sender gas charge) when sandbox budget cannot be reserved, and
-   `sandboxCongestedBlocks` increment on exhausted break-eligible budget.
+   sender gas charge) when sandbox budget cannot be reserved, proposer deferral
+   attempt cap (`MAX_SANDBOX_DEFER_ATTEMPTS_PER_BLOCK = 16`, max `1` skip per tx
+   per block), retention of sandbox gas consumed by a **reverted** call against
+   the block sandbox budget, and **per-scheme** `schemeCongestedBlocks[schemeId]`
+   increment strictly for schemes that executed break-evidence invocations in a
+   block whose remaining break-eligible budget finishes below `MAX_VERIFY_GAS_*`.
 2. Registration & creation (§3.1–§3.3, §4.2): reject `RV64IM` `SIGNATURE`
    registration when `64 + pubKeyMaxBytes + sigMaxBytes > 12,288` (and `HASH`
    registration with nonzero key/sig bounds or nonzero `flags`). On `BunkerNet`,
-   verify `registerArenaScheme` enforces `msg.value == ARENA_REGISTRATION_BOND`
-   (refundable via `withdrawArenaRegistrationBond` only at `block.number >=
-   registeredBlock + MIN_LOCK_BLOCKS`), per-address `24`-block cooldown, and
-   `<= 2` arena registrations per block (3rd registration in one block reverts).
+   verify `registerArenaScheme` enforces `msg.value == ARENA_REGISTRATION_BOND`,
+   per-address `24`-block cooldown, `<= 2` arena registrations per block (3rd
+   in one block reverts), and `<= 8` arena registrations per epoch (9th in one
+   epoch reverts). Verify `withdrawArenaRegistrationBond` refunds 100% and
+   retains the ID permanently at `block.number >= registeredBlock +
+   MIN_LOCK_BLOCKS` when `qualifiedVaultCount[schemeId] > 0`, whereas with zero
+   qualified vaults (and zero active vaults/proposals/pubkeys) permissionless
+   `reclaimIdleArenaScheme(schemeId)` returns `schemeId` to the arena free pool,
+   burns 50% of `ARENA_REGISTRATION_BOND` to `CONSTITUTIONAL_BURN_SINK`, credits
+   10% to the caller and 40% to `registrant` (and voluntary idle surrender via
+   `withdrawArenaRegistrationBond` burns 50% and refunds 50%).
    Verify `enactGovernedScheme` reverts for every `targetTier != TIER_0_SHADOW`
    and sets `anchorRoles == 0`. Constant-0 and constant-1 verifiers fail creation;
    a negative-test trap fails; constant hashes fail; two hash rejections (`a0 == 0`)
@@ -2010,17 +2194,24 @@ Implementations MUST pass these normative conformance cases before activation:
    Reject slot 17, duplicate live owner, and wrong bond. Prune expired slots
    before admission; do not evict unexpired slots. An earlier spam commit cannot
    block a mature valid reveal. Reject incorrect sender, salt, payload, chain,
-   contract, scheme, mode, or vault binding. Invalid reveals revert every effect.
-   With zero congested blocks, reveal at `H + 24` and `H + 1440` is valid while
-   `H + 23` and `H + 1441` fail; when `c` blocks after `H` increment
-   `sandboxCongestedBlocks`, reveal remains valid through `H + 1440 + c`
-   (`uncongestedElapsed == 1440`) and sweep reverts until `uncongestedElapsed ==
-   1441`, preventing sandbox-saturation griefing of honest revealers. Sweep
-   succeeds once with exact `bondPaid` anti-Sybil split: `floor(bondPaid/10)`
-   (10%) to the sweeper, `floor(4*bondPaid/10)` (40%) to `bountyBalance`, and
-   `bondPaid - sweeper - bountyShare` (50%) irrecoverably to
+   contract, scheme, mode, or vault binding. Pre-verifier commitment/window/cooldown
+   failures revert without debiting sandbox gas; a post-commitment verifier
+   rejection or trap executes the non-reverting failed-reveal penalty (slashing
+   `floor(bondPaid / 10)` to `CONSTITUTIONAL_BURN_SINK`, enforcing
+   `FAILED_REVEAL_COOLDOWN = 12` blocks, closing the slot if `bondRemaining == 0`,
+   and keeping consumed sandbox gas debited). With zero congested blocks for
+   `schemeId`, reveal at `H + 24` and `H + 1440` is valid while `H + 23` and
+   `H + 1441` fail; when `c` blocks after `H` increment
+   `schemeCongestedBlocks[schemeId]`, reveal remains valid through `H + 1440 +
+   min(c, 1440)` and sweep reverts until `uncongestedElapsed == 1441`, while
+   unrelated schemes' `schemeCongestedBlocks` remain unaffected and **every
+   commit expires unconditionally by `H + 2,880` (`2 * MAX_REVEAL_BLOCKS`)**
+   even if `c > 1440` so `withdrawExpiredVault` can never be wedged. Sweep
+   succeeds once with exact `bondRemaining` anti-Sybil split: `floor(bondRemaining/10)`
+   (10%) to the sweeper, `floor(4*bondRemaining/10)` (40%) to `bountyBalance`, and
+   `bondRemaining - sweeper - bountyShare` (50%) irrecoverably to
    `CONSTITUTIONAL_BURN_SINK` (`0x000000000000000000000000000000000000dEaD`);
-   canary expiry within `cohortEpoch` credits `floor(bondPaid/10)` to the sweeper
+   canary expiry within `cohortEpoch` credits `floor(bondRemaining/10)` to the sweeper
    and 90% remainder to `CONSTITUTIONAL_BURN_SINK` (while cohort-rollover
    unrevealed pre-expiry canary bonds refund cleanly to the committer); 17th
    `attestVetoPromotion` burns 100% of `PROMOTION_BOND` to
@@ -2029,7 +2220,8 @@ Implementations MUST pass these normative conformance cases before activation:
    `lockUntilBlock` succeeds once. Assert `D = B + E + U + P_bond + A_bond + C + P`.
 5. Expiry, promotion exposure filter, canary expiry, and griefing isolation
    (§4.3.1, §5.4): reject commits at lock height, preserve prior commits'
-   uncongested reveal windows after lock, and block withdrawal for any live
+   bounded uncongested reveal windows after lock (capped at `lockUntilBlock +
+   2,880`), and block withdrawal for any live
    commit. Dust adds no time; union overlapping qualified intervals once; stop at
    lock, withdrawal, quarantine, or break. Verify that `VAULT_LOCAL` vaults
    (`MODE_SIG_EUF_CMA` and `MODE_HASH_SECOND_PREIMAGE`) contribute **zero**
@@ -2040,40 +2232,51 @@ Implementations MUST pass these normative conformance cases before activation:
    `SCHEME_WIDE` hash vaults (`MODE_HASH_COLLISION`, `MODE_CANONICAL_PREIMAGE`)
    accrue promotion exposure, and that `proposePromotion` / `finalizePromotion` /
    `enactOptimisticPromotion` revert for `kind == HASH` under `ParamsV1`. Verify
-   delegate canary hardening: past-epoch (`cohortEpoch < currentEpoch`) canary
-   keys are expired and rejected; `8..16` broken current-epoch canaries alone do
-   NOT quarantine `TIER_2_ACTIVE` or set `schemeBroken`; **`17` broken
-   current-epoch canaries** (or **`>= 8` broken current-epoch canaries +
-   same-epoch `17`-signer Stage B+ `attestQuarantine` quorum**) set
-   `schemeBroken = true`, award pending `PROMOTION_BOND`, and quarantine the
-   scheme. Verify `REGISTRANT_RESERVED_QV_SLOTS = 32` (`96` third-party cap out
-   of `128`) and anti-sniping deposit eligibility (`depositBlock < winningCommitBlock`).
+   delegate canary hardening: `registerDelegateCanaryKey` reverts unconditionally
+   for `TIER_2_ANCHOR` under `ParamsV1`, MUST be authenticated under the exact
+   §5.3 epoch snapshot key/profile over `D_canaryReg`, and records `authAlgId`;
+   canaries registered under `0x0000` classical authority MUST NOT count toward
+   the `17`-canary or `8 + 17` thresholds for `TIER_2_ACTIVE` quarantine;
+   past-epoch (`cohortEpoch < currentEpoch`) canary keys are expired and
+   rejected; `8..16` broken current-epoch canaries alone do NOT quarantine
+   `TIER_2_ACTIVE` or set `schemeBroken`; **`17` eligible broken current-epoch
+   canaries** (or **`>= 8` eligible broken current-epoch canaries + same-epoch
+   `17`-signer Stage B+ `attestQuarantine` quorum**) set `schemeBroken = true`,
+   award pending `PROMOTION_BOND`, and quarantine the non-anchor scheme. Verify
+   `REGISTRANT_RESERVED_QV_SLOTS = 32` (`96` third-party cap out of `128`) and
+   anti-sniping deposit eligibility (`depositBlock < winningCommitBlock`).
 6. Stateful `attestQuarantine`, `attestVetoPromotion`, `quarantineEpoch`,
    24-slot `validatorSetHash`, and immutable `anchorRoles` (§5.2, §5.3): verify
    `validatorSetHash` always hashes all **24 fixed slots** (`slot = 0..23`) in
    consensus order with inactive slots encoded as `0^20 / 0 / 0^32` and
-   `activeCount` equal to the non-zero slot count (`17 <= activeCount <= 24`).
-   Verify single-signature `attestQuarantine` (~16.2 KB per `SLH-DSA-SHA2-192s`
-   tx, `< 48 KiB`): 16 distinct valid slot attestations emit `QuarantineAttested`
+   `activeCount` equal to the non-zero slot count (`17 <= activeCount <= 24`),
+   and that `deadlineBlock` uses `GetEpochLastBlockHeight(epoch)` across
+   sub-epoch regimes. Verify Stage B+ snapshots accept any active
+   `TIER_2_ANCHOR` with `(anchorRoles & ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT) != 0`
+   (`0x02`) matching each slot's `effectiveSubRoot` / `quarantineAuthAlgId[slot]`
+   so `attestQuarantine` and `attestVetoPromotion` continue operating seamlessly
+   on surviving `backupSubRoot` (`0x0022`) keys after a `0x0012` quarantine.
+   Verify single-signature `attestQuarantine` (~16.2 KB per `SLH-DSA` tx,
+   `< 48 KiB`): 16 distinct valid slot attestations emit `QuarantineAttested`
    without changing tier; the 17th unique valid active-slot attestation in the
    same epoch transitions to `TIER_3_QUARANTINED` and sets immutable
    `quarantineEpoch(schemeId) == currentEpoch` (`0` prior to quarantine).
    Duplicate slot bits, inactive slots, `slot >= 24`, wrong nonce, or cross-epoch
    attestations fail (partial `< 17` bitmaps expire at epoch end). Verify
-   **`attestQuarantine` reverts unconditionally for `TIER_2_ANCHOR`** (anchors
-   can only be quarantined by on-chain `SCHEME_WIDE` evidence or hard fork), and
-   **reverts unconditionally under `0x0000` classical transitional authority for
-   both `TIER_2_ACTIVE` and `TIER_2_ANCHOR`**. Verify the same 17-slot per-epoch
-   accumulator rules for `attestVetoPromotion` before `windowEndBlock`. Enforce
-   the **per-role surviving `TIER_2_ANCHOR` floor** using immutable
-   `SchemeRecord.anchorRoles` (`CONSENSUS_VOTE = 0x01`,
-   `SUBROOT_AND_CHECKPOINT = 0x02`, `COLD_ROOT = 0x04`, with zero `metadataURI`
-   parsing): automatic `SCHEME_WIDE` quarantine on an anchor whose role bits lack
-   a strictly prior active unbroken `TIER_2_ANCHOR` replacement retains
-   `TIER_2_ANCHOR` (`quarantineEpoch == 0`) and emits
-   `CriticalAnchorBreakAlert(schemeId)` while setting `schemeBroken = true` and
-   settling awards. Verify §5.2 consumer alignment (`IIP-65` `ACTIVE`/`COMBINER`
-   and `IIP-66` `COMBINER` rejected under `ParamsV1`).
+   **`attestQuarantine` and `registerDelegateCanaryKey` revert unconditionally
+   for `TIER_2_ANCHOR`** under `ParamsV1` (anchors are quarantined only by hard
+   fork under `ParamsV1`), and **`attestQuarantine` reverts unconditionally
+   under `0x0000` classical transitional authority for both `TIER_2_ACTIVE` and
+   `TIER_2_ANCHOR`**. Verify the same 17-slot per-epoch accumulator rules for
+   `attestVetoPromotion` before `windowEndBlock`. Enforce the **per-role
+   surviving `TIER_2_ANCHOR` floor** using immutable `SchemeRecord.anchorRoles`
+   (`CONSENSUS_VOTE = 0x01`, `SUBROOT_AND_CHECKPOINT = 0x02`, `COLD_ROOT = 0x04`,
+   with zero `metadataURI` parsing) for hard-fork and future `ParamsVn` anchor
+   evidence transitions. Verify §5.2 consumer alignment (`IIP-65` `ACTIVE`/
+   `COMBINER` and `IIP-66` `COMBINER` rejected under `ParamsV1`; `IIP-65`
+   quarantined guard recovery requires a valid `pk2` signature matching
+   pre-committed `recoveryCommit`, never bare live `isPQOnly(owner)` or bare
+   classical ECDSA).
 7. Encoding, precompile sunset, and `PluggableCipherAccount` (§3.4, §4.1): reject
    integer overflow before truncation. The EVM/native chain IDs and `uint16
    schemeId` vectors in §4.1 MUST match byte-for-byte. Verify zero-allocation
@@ -2135,14 +2338,20 @@ Implementations MUST pass these normative conformance cases before activation:
   memory, copy, invocation, and aggregate block bounds (`MAX_SANDBOX_GAS_PER_BLOCK =
   4 * MAX_VERIFY_GAS_*`) are deterministic, with a strict 63-mnemonic `RV64IM`
   opcode whitelist trapping all `FENCE`, `HINT`, and reserved-shift encodings.
-  Reserving `RESERVED_BREAK_SANDBOX_GAS = MAX_VERIFY_GAS_*` per block exclusively
-  for `revealBreak`, `revealCanaryBreak`, and `proveHashCollision`, treating
-  unreservable sandbox calls as non-includable (never reverted/charged), and
-  excluding sandbox-exhausted blocks (`sandboxCongestedBlocks`) from
-  `MAX_REVEAL_BLOCKS` prevents attackers from starving honest break reveals into
-  bond forfeiture. Gas alone establishes no latency guarantee; activation
-  requires measured supported-hardware headroom. An optional native optimization
-  cannot change consensus-visible gas.
+  Sandbox gas consumed by a reverted call stays debited from the block sandbox
+  budget. Reserving `RESERVED_BREAK_SANDBOX_GAS = MAX_VERIFY_GAS_*` per block
+  exclusively for `revealBreak`, `revealCanaryBreak`, and `proveHashCollision`,
+  treating unreservable sandbox calls as non-includable (bounded by
+  `MAX_SANDBOX_DEFER_ATTEMPTS_PER_BLOCK = 16` skips per block build so proposers
+  cannot be DoS'd with free mid-execution retries), scoping congestion pauses
+  per scheme (`schemeCongestedBlocks[schemeId]`) with a strict cap of
+  `MAX_REVEAL_BLOCKS` (hard wall `2 * MAX_REVEAL_BLOCKS = 2,880` blocks so
+  `withdrawExpiredVault` can never be wedged), and rate-limiting failed reveals
+  with a `10%` bond slash plus `FAILED_REVEAL_COOLDOWN = 12`-block cooldown
+  defeat both reveal-starvation griefing and free reserved-lane spam. Gas alone
+  establishes no latency guarantee; activation requires measured
+  supported-hardware headroom. An optional native optimization cannot change
+  consensus-visible gas.
 * **Challenge integrity, arena ID exhaustion, & griefing isolation:** Known-key
   self-claims are valid evidence of a local vault's game predicate, not proof of
   cryptanalysis. Keeping `VAULT_LOCAL` breaks (`MODE_SIG_EUF_CMA`, legacy
@@ -2151,8 +2360,12 @@ Implementations MUST pass these normative conformance cases before activation:
   third-party self-break griefing and creator-selected wash exposure, while
   `MODE_SIG_CANARY_BACKED` ties `SIGNATURE` promotion collateral directly to
   `>= 17` current-epoch delegate canary keys. `ARENA_REGISTRATION_BOND`
-  (locked for `MIN_LOCK_BLOCKS`), per-sender `24`-block cooldowns, and `<= 2`
-  arena registrations per block prevent permanent exhaustion of `0x8000..0xFFFF`.
+  (locked for `MIN_LOCK_BLOCKS`), per-sender `24`-block cooldowns, `<= 2`
+  arena registrations per block, `<= 8` arena registrations per epoch, and
+  permissionless reclamation of zero-qualified-vault idle arena IDs after
+  `MIN_LOCK_BLOCKS` (burning 50% of `ARENA_REGISTRATION_BOND` to
+  `CONSTITUTIONAL_BURN_SINK`) prevent rapid exhaustion and zero-cost squatting
+  of `0x8000..0xFFFF`.
   `REGISTRANT_RESERVED_QV_SLOTS = 32` prevents third parties from exhausting
   `MAX_ACTIVE_QV_VAULTS = 128` qualified survival capacity. Anti-sniping deposit
   checks (`depositBlock < winningCommitBlock`) prevent reveal-window extraction
@@ -2183,16 +2396,56 @@ Implementations MUST pass these normative conformance cases before activation:
   expiry; FIFO is not used to magnify it. Locked payouts intentionally delay honest
   winners as well as creators. Persist exact `bondPaid` and conserve every deposit.
 * **Quarantine & recovery invariants:** `TIER_2_ANCHOR` schemes are strictly
-  immune to advisory `attestQuarantine` (quarantinable only via on-chain
-  `SCHEME_WIDE` break evidence or hard fork), and `0x0000` classical transitional
-  authority can never quarantine `TIER_2_ANCHOR` or `TIER_2_ACTIVE` schemes.
-  Current-epoch-only delegate canary cohorts (`17` standalone or `8 + 17`-signer
-  quorum, expiring at cohort end), stateful per-epoch `attestQuarantine` /
-  `attestVetoPromotion` accumulators, fixed 24-slot `validatorSetHash`, immutable
-  `SchemeRecord.anchorRoles` per-role survival checks, and `quarantineEpoch`
-  preserve cross-IIP registry invariants across `IIP-64`, `IIP-65`, and `IIP-66`.
+  immune to advisory `attestQuarantine` and excluded from delegate canaries
+  under `ParamsV1` (quarantinable only via a client hard fork under `ParamsV1`),
+  and `0x0000` classical transitional authority can never quarantine
+  `TIER_2_ANCHOR` or `TIER_2_ACTIVE` schemes—neither via `attestQuarantine` nor
+  via `0x0000`-authenticated canaries. Stage B+ quarantine/veto/canary
+  snapshots accept any active `ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT`
+  `TIER_2_ANCHOR` matching each slot's `effectiveSubRoot`, ensuring seamless
+  continuity on `backupSubRoot` (`0x0022`) after a `0x0012` quarantine.
+  Current-epoch-only delegate canary cohorts (authenticated via the exact §5.3
+  snapshot key/profile, `17` standalone or `8 + 17`-signer quorum, expiring at
+  cohort end), stateful per-epoch `attestQuarantine` /
+  `attestVetoPromotion` accumulators pinned to `GetEpochLastBlockHeight(epoch)`,
+  fixed 24-slot `validatorSetHash`, immutable `SchemeRecord.anchorRoles`
+  per-role survival checks, and `quarantineEpoch` preserve cross-IIP registry
+  invariants across `IIP-64`, `IIP-65`, and `IIP-66`.
 
 ## Changelog
+
+* **Draft 8 (2026-12-11):** Final pre-activation hardening across §§1, 3–5, and
+  Informative Rollout Notes: (1) update the §5.2 `IIP-65` row to require a valid
+  `pk2` signature matching pre-committed `recoveryCommit` for quarantined guard
+  recovery (never bare live `isPQOnly(owner)` or bare classical ECDSA; otherwise
+  the bucket stays frozen); (2) bound and scope the congestion-paused reveal
+  clock per scheme (`schemeCongestedBlocks[schemeId]`) with congestion pause
+  strictly capped at `min(congested, MAX_REVEAL_BLOCKS)` (absolute hard wall
+  `2 * MAX_REVEAL_BLOCKS = 2,880` blocks so `withdrawExpiredVault` can never be
+  wedged), retain sandbox gas consumed by reverted calls against the block
+  sandbox budget, rate-limit failed post-commitment reveals with a `10%`
+  `bondPaid` burn to `CONSTITUTIONAL_BURN_SINK` plus `FAILED_REVEAL_COOLDOWN =
+  12` blocks, and add a proposer/mempool deferral attempt cap
+  (`MAX_SANDBOX_DEFER_ATTEMPTS_PER_BLOCK = 16`) for sandbox-budget-exceeding
+  transactions; (3) update §5.3(3) Stage B+ snapshots to accept any active
+  `TIER_2_ANCHOR` with `(anchorRoles & ANCHOR_ROLE_SUBROOT_AND_CHECKPOINT) != 0`
+  (`0x02`) matching each slot's `effectiveSubRoot` / `quarantineAuthAlgId[slot]`
+  so `attestQuarantine`, `attestVetoPromotion`, and `registerDelegateCanaryKey`
+  continue working seamlessly on `backupSubRoot` (`0x0022`) after a `0x0012`
+  quarantine; (4) clarify in §§5.3(4) and 5.4 that delegate canaries do NOT
+  apply to `TIER_2_ANCHOR` under `ParamsV1` (anchors are quarantined only by
+  hard fork under `ParamsV1`), normatively require `registerDelegateCanaryKey`
+  to authenticate via the exact §5.3 snapshot key/profile over `D_canaryReg`,
+  and forbid `0x0000`-authenticated canaries from counting toward the `17` or
+  `8 + 17` thresholds for `TIER_2_ACTIVE` quarantine; (5) add
+  `MAX_ARENA_REGISTRATIONS_PER_EPOCH = 8` alongside the 2/block burst cap and
+  permissionless `reclaimIdleArenaScheme(uint16)` (returning idle
+  zero-qualified-vault Arena IDs after `MIN_LOCK_BLOCKS` to the free pool with
+  50% of `ARENA_REGISTRATION_BOND` burned to `CONSTITUTIONAL_BURN_SINK`); and
+  (6) align Informative Rollout Notes with the 4-phase sprint order + Post-Sprint
+  Stage C cutover, replace `epochEndBlock(epoch)` with
+  `GetEpochLastBlockHeight(epoch)`, and align the §1 Motivation `HAWK` reference
+  with `IIP-64 §1.5`.
 
 * **Draft 7 (2026-12-11):** Security and cross-IIP audit hardening across §§1,
   3–5: (1) protect `TIER_2_ANCHOR` schemes unconditionally from advisory
