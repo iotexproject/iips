@@ -2529,7 +2529,7 @@ tier status across four failure/adversary states:
 
 To extend Class A Co-Custody Vault protection beyond native `IOTX` to **natively
 issued `ERC-20` tokens on IoTeX** (including native stablecoins, tokenized
-real-world assets, and institutional, DePIN, or AI-agent treasury tokens) —
+real-world assets, and institutional or AI-agent treasury tokens) —
 settled purely on IoTeX Layer-1 without external custody wrappers — Draft 6
 specifies a deterministic, non-upgradeable canonical companion EVM contract
 profile **`PQAssetVault`** deployed at:
