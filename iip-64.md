@@ -17,14 +17,14 @@ Replaces: N/A
 
 ## Abstract
 
-This IoTeX Improvement Proposal (IIP) specifies a comprehensive, phased migration of the IoTeX blockchain from quantum-vulnerable elliptic-curve cryptography (secp256k1/ECDSA) to NIST-standardized post-quantum cryptographic (PQC) algorithms. The proposal draws on published research and migration frameworks from Ethereum, Bitcoin (BIP-361 and Chaincode Labs), Sui, the Quantum Resistant Ledger (QRL), Google Quantum AI, the Coinbase Independent Advisory Board, Meta, and Paradigm, synthesizing their findings into a specification tailored to IoTeX's Roll-DPoS consensus, 2.5-second block time, 24-delegate architecture, EVM compatibility, and DePIN ecosystem.
+This IoTeX Improvement Proposal (IIP) specifies a comprehensive, phased migration of the IoTeX blockchain from quantum-vulnerable elliptic-curve cryptography (secp256k1/ECDSA) to NIST-standardized post-quantum cryptographic (PQC) algorithms. The proposal draws on published research and migration frameworks from Ethereum, Bitcoin (BIP-361 and Chaincode Labs), Sui, the Quantum Resistant Ledger (QRL), Google Quantum AI, the Coinbase Independent Advisory Board, Meta, and Paradigm, synthesizing their findings into a specification tailored to IoTeX's Roll-DPoS consensus, 5-second block time, 36 consensus delegates (rotating 24 active block producers per epoch), EVM compatibility, and long-lived hardware/application-credential ecosystem.
 
 End-to-end PQAI infrastructure deployment proceeds across the **100-Day End-to-End PQAI Sprint (Dec 2026 – March 2027)** followed by staged legacy ECDSA sunset (§6.1), introducing: a PQ signature verification precompile; an EIP-2718-compatible PQ-authenticated transaction type; a PQ Key Registry; consensus-layer dual-signing with PQ checkpoint attestations; zkSTARK-based migration proofs for hidden-key accounts; a hash-hidden ("bunker") address strategy for accounts whose public keys are not yet exposed; the iPACT address-control timestamp scheme for pre-committed rescue; a five-level IoTeX PQC Maturity Model with on-chain metrics (§7); protocol guardrails that prevent new quantum-vulnerable deployments (§8); a quantum-milestone-triggered acceleration mechanism mapped to observable milestones (§9); and a cryptographic-agility framework with an explicit re-parameterization trigger (§4.11).
 
 The consensus layer is specified **hash-based-first** (§4.7), reflecting the guidance that the highest-value, most-exposed signatures should avoid structured assumptions, and the acceleration mechanism (§9) is triggered by classical/AI cryptanalysis as well as by quantum-hardware milestones. IIP-52’s deployed BLS key registration is distinguished from block-signature aggregation, which was never enabled on mainnet and is superseded by IIP-66 (§3.12).
 The migration specifies **100% pure-hash two-tier consensus (IIP-66)** alongside **mandatory cross-family lattice + hash (2-of-2) hybrids for high-value smart-contract admin keys** (§4.1.4). The latter combine independent assumptions so a single-family break cannot compromise those hybrid-required keys. A **pre-staged recovery mode** (§6.4) ensures crisis-response planning begins before a break.
 
-Upon completion, all IoTeX transactions, consensus attestations, and DePIN device identities will be secured exclusively by post-quantum cryptographic algorithms, achieving the highest maturity level (PQ-Enabled) before the projected arrival of cryptographically-relevant quantum computers (CRQCs).
+Upon completion, all IoTeX transactions, consensus attestations, and long-lived hardware, secure-element, and application-credential identities will be secured exclusively by post-quantum cryptographic algorithms, achieving the highest maturity level (PQ-Enabled) before the projected arrival of cryptographically-relevant quantum computers (CRQCs).
 
 ## 1. Motivation
 
@@ -42,14 +42,14 @@ Following the taxonomy from [Google Quantum AI's whitepaper](https://quantumai.g
 
 * **At-Rest Attacks:** These attacks target accounts whose public keys are already exposed on-chain (i.e., any EOA that has ever signed a transaction). Since IoTeX addresses are derived from a Keccak-256 hash of the public key and the public key is recoverable from any signed transaction, the set of exposed accounts grows monotonically with network activity. A quantum adversary with a slow-clock CRQC (days of compute) can drain any such account.
 
-* **On-Spend Attacks:** These attacks target transactions in the mempool. Although IoTeX's 2.5-second block time is significantly shorter than Bitcoin's 10 minutes, it is still vulnerable to fast-clock CRQCs capable of solving ECDLP in minutes, particularly if the attacker has precomputed the "primed" state that can halve the attack time to ~9 minutes per Google's estimates. Moreover, delegate collusion or adversarial delegate replacement could extend the effective attack window.
+* **On-Spend Attacks:** These attacks target transactions in the mempool. Although IoTeX's 5-second block time is significantly shorter than Bitcoin's 10 minutes, it is still vulnerable to fast-clock CRQCs capable of solving ECDLP in minutes, particularly if the attacker has precomputed the "primed" state that can halve the attack time to ~9 minutes per Google's estimates. Moreover, delegate collusion or adversarial delegate replacement could extend the effective attack window.
 
 * **On-Setup Attacks:** These attacks target fixed public parameters with secret trapdoors. While IoTeX's native staking and Roll-DPoS protocols use no trusted setup, syncing Ethereum Cancun in the Vanuatu upgrade inherited `EIP-4844` blob transactions (`BlobTxType = 0x03`) and the `0x0a` KZG point-evaluation precompile over `BLS12-381` (`crypto/kzg4844`). A CRQC recovering the KZG setup secret $\tau$ breaks KZG binding soundness and allows forged blob proofs. Because IoTeX operates as a monolithic L1 with no production rollup blob-DA dependency, `BlobTxType` (`0x03`) and precompile `0x0a` MUST be deprecated via hard-fork gate ([`iotex-core#5089`](https://github.com/iotexproject/iotex-core/issues/5089)), and any future zero-knowledge verifiers MUST use transparent hash-based systems (FRI/BaseFold STARKs over `SHA-256`/`Keccak`) with zero pairing wrappers.
 
-* **Consensus-Layer Attacks:** These attacks target the 24 Roll-DPoS delegates. If a CRQC can derive delegate signing keys, it can produce valid block proposals, attestations, and governance votes, enabling chain reorganizations or protocol manipulation.
+* **Consensus-Layer Attacks:** These attacks target the 36 Roll-DPoS consensus delegates (rotating 24 active block producers per epoch). If a CRQC can derive delegate signing keys, it can produce valid block proposals, attestations, and governance votes, enabling chain reorganizations or protocol manipulation.
 
 
-* **DePIN-Specific Attacks:** These attacks target long-lived device identities and data provenance proofs. IoT devices may remain operational for 10–20 years, which is well into the CRQC era. Device key compromise enables data falsification, unauthorized device impersonation, and fraudulent machine-to-machine payments.
+* **Long-Lived Hardware & Application-Credential Attacks:** These attacks target long-lived hardware modules, HSMs, secure elements, and autonomous application/agent credentials as well as their data provenance proofs. Embedded hardware and secure-element keys may remain operational for 10–20 years, well into the CRQC era. Key compromise enables data falsification, unauthorized identity impersonation, and fraudulent automated payments.
 
 ### 1.3 Why Act Now?
 
@@ -94,7 +94,7 @@ This IIP considers the following three classes of quantum adversary, ordered by 
 
 * **Class 2: Offline CRQC.** An adversary with access to a CRQC but without real-time capability. This adversary can break any exposed secp256k1 public key given hours to days of quantum computation. All at-rest keys with prior on-chain exposure are vulnerable.
 
-* **Class 3: Real-Time CRQC.** An adversary with a CRQC capable of solving ECDLP-256 within the network's block confirmation window (2.5 seconds for IoTeX). Such an adversary can intercept transactions in the mempool, extract the signing key from the revealed public key, and broadcast a competing transaction before the original one is finalized. This is the most severe threat and the one that requires the network to have fully completed migration.
+* **Class 3: Real-Time CRQC.** An adversary with a CRQC capable of solving ECDLP-256 within the network's block confirmation window (5 seconds for IoTeX). Such an adversary can intercept transactions in the mempool, extract the signing key from the revealed public key, and broadcast a competing transaction before the original one is finalized. This is the most severe threat and the one that requires the network to have fully completed migration.
 
 ### 2.2 Two Timelines: T-governance and T-break
 
@@ -120,7 +120,7 @@ The IoTeX components vulnerable to quantum computers are summarized below. "Like
 | **EOA keys (secp256k1, unexposed)** | Preimage of Keccak-256 | Grover's (preimage) | Low | High | Low |
 | **Delegate signing keys** | ECDLP via Shor's | At-rest | High | High | **High** |
 | **Smart contract admin keys** | ECDLP via Shor's | At-rest | High | High | **High** |
-| **DePIN device keys** | ECDLP via Shor's | At-rest | High | High | **High** |
+| **Long-lived hardware & application-credential keys** | ECDLP via Shor's | At-rest | High | High | **High** |
 | **Keccak-256 addresses** | Grover's (preimage) | Brute-force | Low | High | Low |
 | **SHA-256 (Merkle trees)** | Grover's (collision, BHT) | Collision | Medium | Medium | Medium |
 | **EIP-4844 KZG (`0x03` / `0x0a`)** | `BLS12-381` discrete-log trapdoor $\tau$ | On-setup soundness break | High | Medium | **Medium–High** *(sunset via `iotex-core#5089`)* |
@@ -223,7 +223,7 @@ The [Chaincode report](https://chaincode.com/bitcoin-post-quantum.pdf) proposes 
 
 The [position paper](https://assets.ctfassets.net/sygt3q11s4a9/6EjYavuGdtJDYCqaJrASj9/9f464a8bf26f44bd6c85710fe7e4a29f/Quantum_Computing_and_Blockchain_v10.3_15April2026.pdf) from the Coinbase Independent Advisory Board provides the most authoritative current threat assessment. The board concludes that large-scale fault-tolerant quantum computers are "not imminent but could arrive by 2035+." They define four quantum milestones: (1) fault-tolerant two-qubit gates; (2) fault-tolerant Shor's factoring; (3) indefinitely stable logical qubits; and (4) verifiable quantum-simulation advantage. The paper rates PQC signature schemes by confidence and size: ML-DSA-44 (1,312-byte pubkey, 2,420-byte sig), FN-DSA-512 (897-byte pubkey, 666-byte sig, 3× signing cost), SLH-DSA-128s (32-byte pubkey, 7,856-byte sig, 14,000× signing), and SLH-DSA-128f (32-byte pubkey, 17,088-byte sig, 720× signing). Confidence is highest for hash-based SLH-DSA; aggregation remains research-intensive.
 
-For consensus, the paper recommends periodic PQ checkpoints: a super-majority of delegates signs block metadata (`block_hash`, `state_root`, `tx_root`, etc.) with ML-DSA-65 signatures (~3,309 bytes each), providing PQ integrity without full execution-layer migration. IoTeX's 24-delegate Roll-DPoS can adopt full PQ signing per block, eliminating the need for aggregation optimizations. The paper also urges early governance decisions on dormant wallets and recommends public decisions on freeze, burn, or other policies before they become market-impacting. **This IIP adopts the four milestones as the trigger basis for §9.**
+For consensus, the paper recommends periodic PQ checkpoints: a super-majority of delegates signs block metadata (`block_hash`, `state_root`, `tx_root`, etc.) with ML-DSA-65 signatures (~3,309 bytes each), providing PQ integrity without full execution-layer migration. IoTeX's Roll-DPoS architecture—36 consensus delegates rotating 24 active block producers per epoch—can adopt full PQ signing per block, eliminating the need for aggregation optimizations. The paper also urges early governance decisions on dormant wallets and recommends public decisions on freeze, burn, or other policies before they become market-impacting. **This IIP adopts the four milestones as the trigger basis for §9.**
 
 ### 3.11 Meta
 
@@ -231,11 +231,11 @@ Meta's [engineering blog](https://engineering.fb.com/2026/04/16/security/post-qu
 
 ### 3.12 Key Insights for IoTeX
 
-* Ethereum's account-abstraction approach is directly applicable to IoTeX given EVM compatibility. IoTeX's Roll-DPoS consensus with 24 delegates is simpler than Ethereum's PoS, dramatically simplifying consensus-layer PQ migration.
-* IoTeX's 2.5-second block time makes on-spend attacks more challenging but not impossible (an attacker could collude with or replace delegates). The DePIN use case amplifies at-rest risk because device keys are long-lived. Google's dual-scenario planning framework directly informs the phased migration.
+* Ethereum's account-abstraction approach is directly applicable to IoTeX given EVM compatibility. IoTeX's Roll-DPoS consensus with 36 consensus delegates (rotating 24 active block producers per epoch) is simpler than Ethereum's PoS, dramatically simplifying consensus-layer PQ migration.
+* IoTeX's 5-second block time makes on-spend attacks more challenging but not impossible (an attacker could collude with or replace delegates). Long-lived hardware modules, secure elements, and autonomous application/agent credentials amplify at-rest risk because their keys persist for years. Google's dual-scenario planning framework directly informs the phased migration.
 * IoTeX uses secp256k1/ECDSA, not EdDSA, so the seed-based DMS approach is not directly applicable. The mnemonic-based approach (proving knowledge of a BIP-39 mnemonic) remains viable for HD wallets following the IoTeX/pQCee construction. For non-mnemonic accounts (e.g., HSM-based institutional custody), the Kiraz–Kardas dual-path framework is more appropriate — subject to the T-break caveat in §3.5.
 * The dual-path approach of Kiraz and Kardas is directly applicable: IoTeX accounts that have transacted (revealed keys) follow Scenario A; accounts that have only received (hidden keys) follow Scenario B. The Ethereum-specific STARK circuit design can be adopted with minimal modification for IoTeX's Keccak-256 address derivation.
-* The "private incentive" model in BIP-361 (a clear deadline to motivate migration) is applicable to IoTeX but must be calibrated to IoTeX's governance model (24 delegates, community voting) and the DePIN device lifecycle.
+* The "private incentive" model in BIP-361 (a clear deadline to motivate migration) is applicable to IoTeX but must be calibrated to IoTeX's governance model (36 consensus delegates rotating 24 active block producers per epoch, plus community voting) and long-lived hardware/application-credential lifecycles.
 * **New in this revision:** the EF's hash-based lean path, Drake's hash-only argument, and Buterin's lattice-parameter warning all point the same way — treat the hash-based option as co-primary, and treat lattice parameter sizes as provisional and revisable. This is reflected in §4.1, §4.11, §4.13, and §4.7.
 * **BLS is a dead end for PQ purposes.** On `iotex-core` mainnet (Zanzibar), IIP-52 shipped candidate `BLSPubKey` registration and proof-of-possession (`EnforceBLSPoP`) in staking state. Active `BLS12-381` block-signature aggregation (`iotex-core#4843/#4851`) was never enabled on mainnet; that proposed classical-era compression path is directly superseded by IIP-66 (§4.7). BLS is pairing-based and quantum-vulnerable.
 
@@ -250,7 +250,7 @@ Meta's [engineering blog](https://engineering.fb.com/2026/04/16/security/post-qu
 | **Backward Compatibility** | High (AA-based) | Moderate (soft fork) | High (new tx type) | High (same address) | High (one-way transition) | Low (new chain) | High (phased, incentivized) |
 | **Aggregation** | SNARK-based (leanVM) | N/A | Recursive zkSTARK | One-time proof | Not addressed | N/A | Recursive zkSTARK + precompile |
 | **ZK Proof System** | General-purpose | zkSTARK (proposed) | SP1/RISC0 zkVM | Ligetron zkVM | SP1 zkVM (STARK-native) | N/A | SP1 zkVM (STARK-native) |
-| **IoT/DePIN** | Not addressed | Not addressed | Partially (IoTeX context) | Not addressed | Not addressed | Not addressed | Fully addressed |
+| **Hardware & App Credentials** | Not addressed | Not addressed | Partially (IoTeX context) | Not addressed | Not addressed | Not addressed | Fully addressed |
 | **T-break Rescue** | Not addressed | Rescue unclear | Not addressed | Not addressed | Scenario B only | N/A | iPACT + Scenario B (explicitly labeled) |
 | **Timeline** | L1 by 2029 & full migration 2032+ | ~5 years post-activation | Not specified | Not specified | Not specified | Already deployed | 100-Day PQAI Sprint (Dec 2026–Mar 2027) + staged ECDSA sunset |
 
@@ -262,7 +262,7 @@ Meta's [engineering blog](https://engineering.fb.com/2026/04/16/security/post-qu
 
 This IIP adopts an explicit, normative security target, rather than selecting parameter sets ad hoc:
 
-* **Long-lived keys** (consensus/delegate keys, smart-contract admin keys, DePIN device identities) MUST achieve **NIST Security Category 3** or higher.
+* **Long-lived keys** (consensus/delegate keys, smart-contract admin keys, long-lived hardware/secure-element and application-credential identities) MUST achieve **NIST Security Category 3** or higher.
 * **User-transaction keys** MUST achieve **Category 3** by default. A Category-2 construction MAY be used only for explicitly bounded, low-value, or compatibility contexts, and MUST be identified as Category 2 in all wallet and RPC metadata.
 * Because Grover's algorithm reduces the effective key-search security of a Category-1 assumption to a level comparable to ~2^64 quantum work (§2.5), a Category-1 construction MUST NOT be described as delivering 128-bit post-quantum security, and MUST NOT be used for long-lived keys.
 
@@ -275,7 +275,7 @@ This floor is set deliberately above the minimum available, because (a) the hori
 * **ML-DSA-87 (Category 5)** — REQUIRED as the **lattice half of 2-of-2 high-value admin hybrids** (§4.1.4); consensus uses the pure-hash IIP-66 profile (§4.7). Public key 2,592 B; signature 4,627 B.
   * **ML-DSA-44 (Category 2)** — MAY be used only for bounded/low-value contexts or explicit compatibility, and MUST be labeled Category 2. Public key 1,312 B; signature 2,420 B.
 * **SLH-DSA (FIPS 205, Stateless Hash-Based):** the **co-primary**, hash-only scheme. SLH-DSA relies solely on hash-function security and is offered as an equal-status option, not a fallback, so deployers may avoid lattice assumptions entirely.
-  * **SLH-DSA-SHA2-192s (Category 3)** — REQUIRED option for long-lived DePIN device identities and RECOMMENDED where signature size is tolerable. Public key 48 B; signature 16,224 B.
+  * **SLH-DSA-SHA2-192s (Category 3)** — REQUIRED option for long-lived hardware/secure-element and application-credential identities and RECOMMENDED where signature size is tolerable. Public key 48 B; signature 16,224 B.
   * **SLH-DSA-SHA2-256s (Category 5)** — OPTIONAL for the most conservative long-horizon identities. Public key 64 B; signature 29,792 B.
   * **SLH-DSA-SHA2-128s (Category 1)** — permitted only for short-lived or size-constrained contexts; MUST be labeled Category 1.
 * **SP 800-230 *Additional SLH-DSA Parameter Sets for Limited-Signature Use Cases* (reserved):** NIST SP 800-230 specifies six additional SLH-DSA parameter sets (security levels 1, 3, and 5) with smaller signatures, at the cost of a **hard limit of 2^24 signatures per signing key**. NIST states these sets are **not approved for general-purpose use** and requires the signer to guarantee the cap is never exceeded. Accordingly they MAY be used only where the ≤2^24-per-key bound is **enforceably capped** and the key is **not used programmatically** (a bot or contract agent can exceed 2^24 within a key's lifetime). They fit **low-count** roles: device identity/certificate signing and, in principle, individual (non-programmatic) user accounts. Algorithm identifiers `0x16`–`0x1B` are **reserved** for these sets; they MUST NOT be activated until the standard is final and the parameters are verified, and activation is a §4.11 re-parameterization event.
@@ -284,7 +284,7 @@ This floor is set deliberately above the minimum available, because (a) the hori
 
 **Excluded or reserved algorithms:**
 
-* **FN-DSA / FALCON (FIPS 206 draft):** **NOT active in this IIP.** It requires complex floating-point arithmetic and Gaussian sampling, which is unsuitable for IoT devices. The identifier `0x80` is **reserved** to prevent future collision; it MUST NOT be accepted by the precompile until a future IIP activates it.
+* **FN-DSA / FALCON (FIPS 206 draft):** **NOT active in this IIP.** It requires complex floating-point arithmetic and Gaussian sampling, which is unsuitable for constrained hardware and secure elements. The identifier `0x80` is **reserved** to prevent future collision; it MUST NOT be accepted by the precompile until a future IIP activates it.
 * **SQIsign:** compact signatures but immature and computationally expensive; not supported.
 * **Unnoised / Lattice Isomorphism (`LIP`) schemes (`HAWK`, `BLIP`, `BLS26`) and algebraic prime-field hashes (`Poseidon`, `Poseidon2`, `Rescue`):** **STRICTLY PROHIBITED** for custody, account, and consensus keys. Unnoised rotation lattices suffer severe classical subfield and quantum coset/period attacks, and low-degree $\mathbb{F}_p$ algebraic hashes reintroduce Gröbner-basis and AI-algebraic attack surfaces into otherwise unstructured hash constructions. Hash-based schemes in this IIP, IIP-65, and IIP-66 MUST instantiate exclusively over standard bit-mixing/sponge hashes (`SHA-256`, `SHA-512`, `SHAKE-256` / `Keccak`).
 * **XMSS / leanXMSS (stateful / epoch-scoped hash-based):** stateful if persisted across restarts, but **IIP-66** eliminates persistent-state rollback risk for the **consensus** role by restricting `XMSS-SHA2_16_192` (`0x30`) to short-lived, volatile-only (`mlock`ed RAM) epoch subtrees certified by cold `SLH-DSA-SHA2-192s` (`0x12`) candidate roots (§4.7). It is supported for consensus (and bounded firmware-fenced device telemetry in §4.8), and is **permanently prohibited** for general user wallets.
@@ -507,7 +507,7 @@ contract PQKeyRegistry {
     ) external;
 
     // Path 3: native-PQ registration for entities that never had secp256k1 keys
-    // (e.g., newly manufactured DePIN devices, §4.8). The bound address is derived
+    // (e.g., newly provisioned hardware modules, secure elements, or autonomous agent credentials, §4.8). The bound address is derived
     // from the PQ key per the derivation rule below.
     function registerNativePQ(
         uint16   schemeId,
@@ -590,11 +590,11 @@ The defensive posture for currently-safe accounts is specified in §2.6. Normati
 
 ### 4.7 Consensus Layer: Delegate PQ Key Migration
 
-IoTeX's Roll-DPoS consensus with 24 delegates simplifies consensus PQ migration compared to Ethereum's ~1 million validators — and, unlike user wallets, it is the one place where a **hash-based scheme is both feasible and preferable**.
+IoTeX's Roll-DPoS consensus with 36 consensus delegates (rotating 24 active block producers per epoch) simplifies consensus PQ migration compared to Ethereum's ~1 million validators — and, unlike user wallets, it is the one place where a **hash-based scheme is both feasible and preferable**.
 
-> **Concrete Roll-DPoS Consensus Specification (IIP-66).** **IIP-66** (*Pure-Hash Post-Quantum Roll-DPoS Consensus and Validator Control Plane*) instantiates this section concretely for IoTeX's 24-delegate Roll-DPoS engine using a **100% pure-hash two-tier design**: each candidate binds a cold `SLH-DSA-SHA2-192s` (`0x12`) root via `BindCandidateGuard` (also locking `operatorAddress`, `rewardAddress`, self-stake buckets, and `IIP-59` reward routing), certifies volatile-only (`mlock`ed RAM, discard-on-restart) `XMSS-SHA2_16_192` (`0x30`, `1,636 B` signature) subtrees for 2.5-second BFT `PROPOSAL`/`LOCK`/`COMMIT` endorsements (`29.0–41.0 KB/block`, `~46 GB/year` pruned), and co-signs hourly stateless `SLH-DSA-SHA2-192s` Epoch Finality Checkpoints (`~3.4 GB/year`). Deploying IIP-66 satisfies all consensus migration requirements of this IIP without introducing lattice assumptions or multi-terabyte annual signature growth; the unaggregated single-tier figures below remain for comparative sizing.
+> **Concrete Roll-DPoS Consensus Specification (IIP-66).** **IIP-66** (*Pure-Hash Post-Quantum Roll-DPoS Consensus and Validator Control Plane*) instantiates this section concretely for IoTeX's Roll-DPoS engine (36 consensus delegates rotating 24 active block producers per epoch) using a **100% pure-hash two-tier design**: each candidate binds a cold `SLH-DSA-SHA2-192s` (`0x12`) root via `BindCandidateGuard` (also locking `operatorAddress`, `rewardAddress`, self-stake buckets, and `IIP-59` reward routing), certifies volatile-only (`mlock`ed RAM, discard-on-restart) `XMSS-SHA2_16_192` (`0x30`, `1,636 B` signature) subtrees for 5-second BFT `PROPOSAL`/`LOCK`/`COMMIT` endorsements (`29.0–41.0 KB/block`, `~46 GB/year` pruned), and co-signs hourly stateless `SLH-DSA-SHA2-192s` Epoch Finality Checkpoints (`~3.4 GB/year`). Deploying IIP-66 satisfies all consensus migration requirements of this IIP without introducing lattice assumptions or multi-terabyte annual signature growth; the unaggregated single-tier figures below remain for comparative sizing.
 
-**Signing frequency and the stateful-signature hazard (must be engineered, not assumed).** A common assumption — "signed once per epoch, like Ethereum's lean design" — does **not** hold for IoTeX. At a 2.5-second block time a single delegate may sign on the order of 34,560 times per day (≈ 12.6 million per year). This has two consequences:
+**Signing frequency and the stateful-signature hazard (must be engineered, not assumed).** A common assumption — "signed once per epoch, like Ethereum's lean design" — does **not** hold for IoTeX. At a 5-second block time an active block producer may sign on the order of 17,280 times per day (≈ 6.3 million per year, or ~4.2 million per year amortized across the 36 consensus delegates rotating 24 active block producers per epoch). This has two consequences:
 
 * **Stateless (SLH-DSA):** no state hazard, but each signature is 16,224 B at SLH-DSA-SHA2-192s (§4.1.3). This makes per-block bandwidth the binding constraint (see below), and motivates aggregation.
 * **Stateful (XMSS / leanXMSS):** naive persistent signing at this frequency would require multi-year hypertrees, HSM monotonic counters, and rollback-safe disaster recovery; reuse of a one-time index can enable forgery. **IIP-66 instead mandates volatile-only (`mlock`ed RAM, discard-on-restart) `XMSS-SHA2_16_192` subtrees (`h=16`, `65,536` leaves)**. Cold `SLH-DSA-SHA2-192s` (`0x12`) candidate guards, represented by `CandidateGuardRecord` keyed by immutable `candidateID`, bind `consensusSubRootPK` and certify the hot subtrees. Signers MUST prevent in-process index reuse, rotate before exhaustion, and discard rather than restore hot signing state after restart. Hourly stateless `SLH-DSA` Epoch Finality Checkpoints provide durable finality evidence under IIP-66.
@@ -608,18 +608,18 @@ IoTeX's Roll-DPoS consensus with 24 delegates simplifies consensus PQ migration 
 **Bandwidth and storage sizing (revised).**
 
 ```
-Scheme                    per-block (24 delegates)   per-day        per-year
-ML-DSA-87                 111,048 B  (108 KiB)       3.84 GB/day    ~1.40 TB/yr
-SLH-DSA-SHA2-192s         389,376 B  (380 KiB)       13.46 GB/day   ~4.91 TB/yr
-XMSS/leanXMSS (~2.5 KiB, ESTIMATE)  ~60,000 B (est.)  (~59 KiB)  ~2.07 GB/day  ~757 GB/yr
-Hybrid (ML-DSA-87 + SLH-DSA-192s) 500,424 B (488.7 KiB) 17.295 GB/day 6.313 TB/yr
+Scheme                    per-block (24 active)      per-day        per-year
+ML-DSA-87                 111,048 B  (108 KiB)       1.92 GB/day    ~700 GB/yr
+SLH-DSA-SHA2-192s         389,376 B  (380 KiB)       6.73 GB/day    ~2.46 TB/yr
+XMSS/leanXMSS (~2.5 KiB, ESTIMATE)  ~60,000 B (est.)  (~59 KiB)  ~1.04 GB/day  ~378 GB/yr
+Hybrid (ML-DSA-87 + SLH-DSA-192s) 500,424 B (488.7 KiB) 8.647 GB/day 3.156 TB/yr
 IIP-66: XMSS-SHA2_16_192 + Hourly SLH-DSA Checkpoint
-                          29.0–41.0 KB/block         ~520 GB/yr unpruned; ~46 GB/yr pruned
+                          29.0–41.0 KB/block         ~260 GB/yr unpruned; ~46 GB/yr pruned
 ```
 
-The IIP-66 row reports its protocol sizing and retention model; the single-tier rows assume 24 signatures per block and are not identical traffic models. Direct verification of the applicable IIP-66 signatures, certificates, and checkpoints is the baseline acceptance rule; both components are required only for hybrid profiles. Signature aggregation MAY be enabled only under §4.7.1. PQ migration MUST NOT depend on an unreviewed aggregation design. An unaggregated deployment still requires measured evidence that block propagation, verification, storage, and consensus timing remain within approved limits; otherwise the affected activation MUST be deferred or its resource parameters explicitly revised.
+The IIP-66 row reports its protocol sizing and retention model; the single-tier rows assume 24 active-producer signatures per block (out of 36 consensus delegates) and are not identical traffic models. Direct verification of the applicable IIP-66 signatures, certificates, and checkpoints is the baseline acceptance rule; both components are required only for hybrid profiles. Signature aggregation MAY be enabled only under §4.7.1. PQ migration MUST NOT depend on an unreviewed aggregation design. An unaggregated deployment still requires measured evidence that block propagation, verification, storage, and consensus timing remain within approved limits; otherwise the affected activation MUST be deferred or its resource parameters explicitly revised.
 
-> **Illustrative hybrid cost, corrected in Revision 8.** ML-DSA-87 (4,627 B) + SLH-DSA-192s (16,224 B) = 20,851 signature bytes per signer. Assuming exactly 24 such signature pairs per block and a 2.5-second block interval: 500,424 B/block, 17,294,653,440 B/day, and 6,312,548,505,600 B per 365-day year. This is approximately 28.5% more signature bytes than SLH-DSA-192s alone, not a doubling. These are scenario calculations, not measured protocol traffic: they exclude keys, framing, additional consensus messages, retransmission, and failed rounds. Actual signer counts, block interval, and messages per round MUST be pinned to the target release in §6.5 before activation.
+> **Illustrative hybrid cost, corrected in Revision 8.** ML-DSA-87 (4,627 B) + SLH-DSA-192s (16,224 B) = 20,851 signature bytes per signer. Assuming exactly 24 active-producer signature pairs per block and a 5-second block interval: 500,424 B/block, 8,647,326,720 B/day, and 3,156,274,252,800 B per 365-day year. This is approximately 28.5% more signature bytes than SLH-DSA-192s alone, not a doubling. These are scenario calculations, not measured protocol traffic: they exclude keys, framing, additional consensus messages, retransmission, and failed rounds. Actual signer counts, block interval, and messages per round MUST be pinned to the target release in §6.5 before activation.
 
 > **Native verification is necessary but not sufficient.** Consensus aggregation MUST NOT use a pairing-based proof wrapper as its authorization boundary. Native STARK verification removes that wrapper dependency, but does not by itself establish quantum soundness, circuit correctness, or implementation security. The additional requirements in §4.7.1 apply independently of the migration-contract verifier choices in §4.9.
 
@@ -640,18 +640,18 @@ Before activation, the aggregation deployment specification MUST publish:
 
 Aggregation MAY activate only after the deployment passes §5.4 where custody is implicated, the relevant §6.5 dependency entries are ready, and governance approves exact activation parameters. Consensus-node aggregation and on-chain migration verification are separate deployments and MUST be assessed separately. A prototype or a benchmark on another chain does not satisfy this gate.
 
-### 4.8 DePIN Device Identity Migration
+### 4.8 Hardware, Secure-Element & Application Credential Migration
 
-A specialized migration path for IoT device identities in the DePIN ecosystem:
+A specialized migration path for long-lived hardware modules, HSMs, secure elements, and autonomous application/agent credentials:
 
-* **Device PQ Key Provisioning.** New devices SHOULD be provisioned with PQ key pairs at manufacture. The scheme MUST be chosen by **signing role**, not by a single device-wide default:
-  * **Identity/certificate signing** (low-count — a device identity or certificate is signed rarely, well under the 2^24-per-key cap): the **SP 800-230 limited-use sets** (§4.1.2) when final, otherwise **SLH-DSA-SHA2-192s (Category 3, hash-only)**.
-  * **Data signing** (high-count — telemetry, attestations, machine-to-machine authorizations, potentially exceeding 2^24 over a device's life): **SLH-DSA-SHA2-192f** (2^64 capacity, faster than the `s` variant) or a **stateful WOTS/XMSS** scheme with device-side state discipline where the firmware can guarantee it. The **SP 800-230 limited-use sets MUST NOT be used here**, because high-frequency signing would exhaust their 2^24-per-key limit.
-  Devices MUST be registered via `registerNativePQ` (§4.5, Path 3); they have no secp256k1 key and MUST NOT be required to produce an ECDSA signature to bootstrap.
-* **Legacy Device Migration.** Existing devices with secp256k1 keys register PQ keys via a TEE-assisted proving service. The device authenticates to the TEE via its legacy key, the TEE generates a PQ key pair and a zkSTARK migration proof, and the proof is submitted to the PQ Key Registry on behalf of the device. Because the legacy key is used here, this path is **T-governance-only** (§2.2); devices SHOULD complete migration and iPACT commitment (§4.10) as early as practical.
-* **Lightweight Verification.** Resource-constrained IoT devices that cannot perform PQ signature verification locally MAY delegate verification to trusted gateway nodes holding PQ-verified certificates, following the IoTeX W3bstream off-chain compute model.
+* **Hardware & Credential PQ Key Provisioning.** New hardware modules, HSMs, secure elements, and autonomous application/agent credentials SHOULD be provisioned with PQ key pairs at manufacture or initialization. The scheme MUST be chosen by **signing role**, not by a single deployment-wide default:
+  * **Identity/certificate signing** (low-count — a hardware identity, secure-element root, or credential certificate is signed rarely, well under the 2^24-per-key cap): the **SP 800-230 limited-use sets** (§4.1.2) when final, otherwise **SLH-DSA-SHA2-192s (Category 3, hash-only)**.
+  * **Data & operational signing** (high-count — telemetry, attestations, autonomous agent or automated authorizations, potentially exceeding 2^24 over a credential's life): **SLH-DSA-SHA2-192f** (2^64 capacity, faster than the `s` variant) or a **stateful WOTS/XMSS** scheme with hardware-enforced state discipline where the firmware or HSM can guarantee it. The **SP 800-230 limited-use sets MUST NOT be used here**, because high-frequency signing would exhaust their 2^24-per-key limit.
+  Native-PQ hardware and application credentials MUST be registered via `registerNativePQ` (§4.5, Path 3); they have no secp256k1 key and MUST NOT be required to produce an ECDSA signature to bootstrap.
+* **Legacy Hardware & Credential Migration.** Existing hardware modules, secure elements, and autonomous credentials with secp256k1 keys register PQ keys via a TEE-assisted proving service. The legacy key authenticates to the TEE, the TEE generates a PQ key pair and a zkSTARK migration proof, and the proof is submitted to the PQ Key Registry on behalf of the credential. Because the legacy key is used here, this path is **T-governance-only** (§2.2); deployed modules and credentials SHOULD complete migration and iPACT commitment (§4.10) as early as practical.
+* **Lightweight Verification.** Resource-constrained hardware modules or secure elements that cannot perform PQ signature verification locally MAY delegate verification to trusted gateway or off-chain compute verifier nodes holding PQ-verified certificates.
 
-**Application-layer credential carve-out (new in this revision).** The precompile (`0x64000B`) and the PQ Key Registry are **general-purpose primitives**. A downstream protocol MAY consume them for **application-layer credential issuance, verification, and renewal independently of account-level enforcement timing**. Specifically, a DePIN credential layer (device-bound attestations, verified-hardware proofs, presence/challenge-response credentials) MAY be PQ-deployable on the Phase 1 timeline without waiting for Phase 2 hybrid enforcement on user accounts. This IIP imposes no account-level dependency on such application-layer use; the registry's `registerNativePQ` path exists precisely to give such credentials a first-class, non-ECDSA anchor.
+**Application-layer credential carve-out (new in this revision).** The precompile (`0x64000B`) and the PQ Key Registry are **general-purpose primitives**. A downstream protocol MAY consume them for **application-layer credential issuance, verification, and renewal independently of account-level enforcement timing**. Specifically, an application-layer or hardware-backed credential layer (hardware-bound attestations, verified-hardware proofs, autonomous agent identities, presence/challenge-response credentials) MAY be PQ-deployable on the Phase 1 timeline without waiting for Phase 2 hybrid enforcement on user accounts. This IIP imposes no account-level dependency on such application-layer use; the registry's `registerNativePQ` path exists precisely to give such credentials a first-class, non-ECDSA anchor.
 
 ### 4.9 zkSTARK Proof System for Migration
 
@@ -741,25 +741,25 @@ Upon activation of the legacy sunset (Phase 3), a `PACTRescue` contract is deplo
 
 Public inputs: `(claimed_address, commitment, timestamp_proof_root, cutoff_block, pq_destination, pq_algorithm_id)`. Private inputs: `(secp256k1_privkey, pk, salt, control_proof)`. The STARK proof is post-quantum secure. On success, `PACTRescue` transfers the balance to `pq_destination`, which MUST have a registered PQ key. The rescue transaction is bound to the commitment and MUST be single-use (see §4.10.6).
 
-#### 4.10.5 iPACT-DePIN Extension
+#### 4.10.5 iPACT-Hardware Extension
 
-For DePIN devices, an extended format is defined:
+For hardware modules, HSMs, secure elements, and hardware-backed application credentials, an extended format is defined:
 
 ```
-msg = Encode("iPACT-DePIN/v1", "iotex-mainnet", deviceAddr, deviceType, salt)
+msg = Encode("iPACT-HW/v1", "iotex-mainnet", hardwareAddr, hardwareProfile, salt)
 ```
 
-where `deviceType` is a standardized identifier (e.g., `"obd-dongle"`, `"pebble-tracker"`). Device manufacturers SHOULD generate iPACTs for all deployed devices during provisioning and MAY refresh them during firmware updates, storing salts and proof files in secure enclaves or manufacturer KMS.
+where `hardwareProfile` is a standardized identifier (e.g., `"hsm-module"`, `"secure-element"`). Hardware manufacturers and custody operators SHOULD generate iPACTs for all deployed modules during provisioning and MAY refresh them during firmware updates, storing salts and proof files in secure enclaves or operator/manufacturer KMS.
 
 #### 4.10.6 Refresh, Replay, and Renewal Semantics (new in this revision)
 
-To make the iPACT-DePIN extension buildable by downstream protocols, the following semantics are normative:
+To make the iPACT-Hardware extension buildable by downstream protocols, the following semantics are normative:
 
-* **Refreshable, not one-time.** A device or holder MAY publish multiple iPACT commitments over its lifetime (e.g., on each firmware update or re-attestation). Each commitment incorporates a distinct `salt` and a `nonce`.
+* **Refreshable, not one-time.** A hardware module, credential operator, or holder MAY publish multiple iPACT commitments over its lifetime (e.g., on each firmware update or re-attestation). Each commitment incorporates a distinct `salt` and a `nonce`.
 * **Earliest-valid rule.** The rescue predicate accepts the **earliest** commitment whose timestamp is strictly before the cutoff, and rejects any commitment at or after the cutoff. Refreshing after the cutoff produces a commitment that cannot be used for rescue (it is evidence of continuity, not entitlement).
 * **Single-use and monotonic binding.** Each commitment is single-use: once redeemed, it MUST be marked consumed on-chain and MUST NOT authorize a second transfer. Commitment preimages MUST be domain-separated by an increasing `nonce` so that publishing a refresh cannot be linked to, or substitute for, an earlier entitlement.
-* **Interaction with hardware re-attestation.** Where a device periodically re-attests (verified-hardware-proof renewal), the renewal is independent of the iPACT cadence: the iPACT proves *control of the legacy key at time T*, while hardware re-attestation proves *the device is genuine at time T'*. The two MAY share a provisioning channel but MUST NOT share a preimage; renewal MUST NOT invalidate an earlier, pre-cutoff iPACT.
-* **DePIN refresh MUST be derivable from the secure element** and MUST NOT require the legacy private key to leave the device.
+* **Interaction with hardware re-attestation.** Where a hardware module periodically re-attests (verified-hardware-proof renewal), the renewal is independent of the iPACT cadence: the iPACT proves *control of the legacy key at time T*, while hardware re-attestation proves *the hardware module is genuine at time T'*. The two MAY share a provisioning channel but MUST NOT share a preimage; renewal MUST NOT invalidate an earlier, pre-cutoff iPACT.
+* **Hardware refresh MUST be derivable from the secure element or HSM** and MUST NOT require the legacy private key to leave the hardware boundary.
 
 ### 4.11 Cryptographic Agility and Re-parameterization
 
@@ -768,7 +768,7 @@ Cryptographic agility is a first-class design principle. The precompile supports
 Agility is given teeth by an explicit **re-parameterization procedure**:
 
 * **Trigger.** A re-parameterization IIP MUST be opened if any of the following holds: (a) published cryptanalysis reduces the concrete core-SVP (or equivalent) cost of the deployed parameter set by more than a governance threshold (proposed: 32 bits); (b) NIST issues a revised or superseding specification; (c) a classical algorithm materially faster than Pollard-ρ for ECDLP appears (a §9.2 non-quantum trigger); or (d) a structural break of a deployed *assumption family* (not merely a parameter set) becomes credible. The **response deadline is graded, not fixed at 90 days** (corrected in Revision 3): for (a)/(b) the deadline is 90 days; for a structural/assumption-family event (c)/(d) the deadline is **7 days** to convene the Cryptographic Review Committee (§14) and **30 days** to the emergency track (§6.2). A 90-day response is too slow for a structural event.
-* **Owner.** The 24 delegates MAY propose, but re-parameterization for a *deployed* algorithm REQUIRES a community governance vote (§14); the **Cryptographic Review Committee (§14)** MUST publish an impact assessment first.
+* **Owner.** The 36 consensus delegates (rotating 24 active block producers per epoch) MAY propose, but re-parameterization for a *deployed* algorithm REQUIRES a community governance vote (§14); the **Cryptographic Review Committee (§14)** MUST publish an impact assessment first.
 * **Dry-run.** The network MUST exercise at least one non-critical algorithm-identifier rotation on testnet before mainnet PQ-only mode activates. Agility that has never been exercised is not agility.
 * **Substitution policy (revised in Revision 3).** The correct response depends on the *kind* of progress:
   * **Gradual weakening** of a parameter set (a few bits of margin lost): increase parameters first, then migrate to SLH-DSA. This is the sequence Revision 2 specified, and it remains correct for incremental progress.
@@ -777,7 +777,7 @@ Agility is given teeth by an explicit **re-parameterization procedure**:
 
 #### 4.11.1 Algorithm Retirement State Machine
 
-**IIP-67 tier enforcement (normative).** All account paths query `CipherRegistry.getScheme(schemeId).tier` at execution height, including native Type `0x05` validation, registry enrollment/rotation, sponsored activation, recovery, and contract account verification. `UNREGISTERED` and `TIER_0_SHADOW` cannot authorize accounts. `TIER_1_COMBINER` is valid only inside a 2-of-2 AND bundle paired with `TIER_2_ANCHOR`. `TIER_2_ACTIVE` and `TIER_2_ANCHOR` may authorize single-key accounts subject to role restrictions. `TIER_3_QUARANTINED` cannot authorize ordinary operations or new enrollment. Lifecycle graduation is `TIER_0_SHADOW` → `TIER_1_COMBINER` → `TIER_2_ACTIVE` / `TIER_2_ANCHOR` under IIP-67 governance; emergency quarantine requires 17 distinct active delegates out of 24. No local status flag overrides these tiers. The conservative SLH-DSA anchor floor MUST be `SLH-DSA-SHA2-192s` (NIST Category 3); `0x0012` is its canonical identifier. A Category-1 SLH-DSA key MUST NOT qualify as an anchor.
+**IIP-67 tier enforcement (normative).** All account paths query `CipherRegistry.getScheme(schemeId).tier` at execution height, including native Type `0x05` validation, registry enrollment/rotation, sponsored activation, recovery, and contract account verification. `UNREGISTERED` and `TIER_0_SHADOW` cannot authorize accounts. `TIER_1_COMBINER` is valid only inside a 2-of-2 AND bundle paired with `TIER_2_ANCHOR`. `TIER_2_ACTIVE` and `TIER_2_ANCHOR` may authorize single-key accounts subject to role restrictions. `TIER_3_QUARANTINED` cannot authorize ordinary operations or new enrollment. Lifecycle graduation is `TIER_0_SHADOW` → `TIER_1_COMBINER` → `TIER_2_ACTIVE` / `TIER_2_ANCHOR` under IIP-67 governance; emergency quarantine requires 17 distinct active block-producing delegates out of the 24 active epoch producers (from the 36 consensus delegates). No local status flag overrides these tiers. The conservative SLH-DSA anchor floor MUST be `SLH-DSA-SHA2-192s` (NIST Category 3); `0x0012` is its canonical identifier. A Category-1 SLH-DSA key MUST NOT qualify as an anchor.
 
 The retirement states below are additional role/verifier restrictions, not alternative `CipherRegistry` tier values. Both policies MUST permit an operation; quarantine recovery is limited to §4.11.2 and cannot bypass an independently disabled recovery authority.
 
@@ -829,7 +829,7 @@ Contract accounts (Gnosis-Safe-style multisigs, ERC-4337 accounts) hold a substa
 * **Why ML-DSA-65 (not -44) as the user default?** Because the horizon is a decade-plus and lattices carry a *concrete-security* risk (§2.3) that is best managed with headroom; Category 2 is retained only for bounded/low-value contexts. The cost is ~1 KiB more per transaction — far cheaper than a second migration.
 * **Why mandate lattice AND hash for high-value admin roles?** IoTeX chooses protection against a single signature-component forgery before detection, accepting added resource and custody costs. Shared dependencies and implementation failures remain relevant (§12.8). Ordinary user accounts MAY use a single supported scheme; they are not a fallback authorization path for hybrid-required roles.
 * **Why is SLH-DSA co-primary rather than a fallback?** Per §1.5 and §3.1, a deployer may reasonably prefer *no structured assumptions*. Making SLH-DSA an equal-status option lets that deployer act without waiting for a protocol change.
-* **Why not FN-DSA/Falcon?** Floating-point Gaussian sampling and side-channel sensitivity make it a poor fit for IoT and for constant-time client code; it is reserved for a future IIP.
+* **Why not FN-DSA/Falcon?** Floating-point Gaussian sampling and side-channel sensitivity make it a poor fit for constrained hardware/secure elements and for constant-time client code; it is reserved for a future IIP.
 * **Why not an EdDSA-style seed migration?** IoTeX is secp256k1/ECDSA; the deterministic-seed property that makes Sui's DMS work is absent (§3.4). The mnemonic-preimage circuit (§4.9, Path B) is the closest analogue and is explicitly bounded.
 * **Why is there a separate bunker track?** Because it is the only defensive measure that is (a) free, (b) protocol-independent, and (c) effective specifically for the largest, most-exposed holders, who are also the ones the ecosystem cannot afford to lose. Round-efficiency of a migration is measured in *value protected per unit of change*, and the bunker track dominates on that metric.
 
@@ -857,7 +857,7 @@ All client-side ML-DSA and SLH-DSA code MUST use constant-time, masked implement
 * **Transaction pool:** accept and propagate Type `0x05`; validate both PQ and legacy signatures, and enforce the §12.5 mempool policy, before admission.
 * **Block validation:** enforce IIP-66’s `QConGuardHeight` → `QConDualHeight` → `QConPureHeight` rules (§4.7); require both ECDSA and PQ authentication at the dual gate and pure-hash consensus at the pure gate.
 * **State management:** integrate PQ Key Registry lookups (including the §4.5 binding invariant) into the transaction-validation pipeline.
-* **P2P networking:** upgrade `go-libp2p` / `go-p2p` peer connections to Go 1.26 standard-library `TLS 1.3` / `QUIC` hybrid key exchange (`X25519MLKEM768`, phasing out `X25519`-only `Noise`), paired on the 24-delegate validator/sentry mesh with `IIP-66` `SLH-DSA`-signed 24-hour `PEER_CERT` identity certificates and optional rotating 256-bit symmetric PSKs. Note: transport encryption protects against harvest-now-decrypt-later and Eclipse/MITM attacks; it is complementary to, not a substitute for, PQ transaction and consensus signatures.
+* **P2P networking:** upgrade `go-libp2p` / `go-p2p` peer connections to Go 1.26 standard-library `TLS 1.3` / `QUIC` hybrid key exchange (`X25519MLKEM768`, phasing out `X25519`-only `Noise`), paired on the validator/sentry mesh (36 consensus delegates rotating 24 active block producers per epoch) with `IIP-66` `SLH-DSA`-signed 24-hour `PEER_CERT` identity certificates and optional rotating 256-bit symmetric PSKs. Note: transport encryption protects against harvest-now-decrypt-later and Eclipse/MITM attacks; it is complementary to, not a substitute for, PQ transaction and consensus signatures.
 * **RPC endpoints:** expose methods for PQ key registration, migration-proof submission, key lookup, and key-exposure status (§4.6).
 
 ### 5.3 Wallet and SDK Modifications
@@ -903,7 +903,7 @@ Following **Phase IV** Mainnet activation in March 2027, user-account migration 
 | --- | --- | --- | --- |
 | **Phase 0: Foundation** | Dec 2026 – Feb 2027 (Sprint Phases I–III) | Ship pure-hash consensus, `BunkerNet`, pure-hash bunkers, `0x64000B`, & prune unused ECC bloat | Complete **IIP-66** Pure-Hash Consensus & P2P Hardening (Dec 2026), **IIP-67** `BunkerNet` launch (Jan 2027), and **IIP-65** / **IIP-68** PQAI Assets & `BountyGuard` Buckets with stateless `0x64000B` activation (Feb 2027); deprecate `0x03`/`0x0a` KZG; **publish the §2.4 exposure census** |
 | **Phase 1: Core Execution & Account Activation** | By March 2027 (Sprint Phase IV) | End-to-end Mainnet activation of PQAI Accounts, `0x640001`/`0x640002`, `Type 0x05`, `EIP-7702` guard, & gasless ZK rescue | Hard fork completing end-to-end account activation atop Phase III's `0x64000B`: `PQKeyRegistry` (`0x640001`), `ZKStarkColdVerifier` (`0x640002`), `Type 0x05` (including `IIP-65`/`IIP-66`/`IIP-68` sponsor support), §4.4 **`EIP-7702` (`0x04`) key guard**, relayer-sponsored gasless ZK cold-wallet rescue (`registerWithProof`), and `iPACT` commitments (§4.10) |
-| **Phase 2: Hybrid Enforcement** | Post-March 2027 – 2029 | Make PQ the primary authentication mechanism while retaining compatibility | Default new accounts in official wallets to PQ-capable; enforce `Type 0x05` for PQ-registered accounts; complete `QConPureHeight` (if not already active from Sprint Phase I); evaluate aggregation under §4.7.1 independently of baseline PQ activation; expand DePIN migration; publish full security audit |
+| **Phase 2: Hybrid Enforcement** | Post-March 2027 – 2029 | Make PQ the primary authentication mechanism while retaining compatibility | Default new accounts in official wallets to PQ-capable; enforce `Type 0x05` for PQ-registered accounts; complete `QConPureHeight` (if not already active from Sprint Phase I); evaluate aggregation under §4.7.1 independently of baseline PQ activation; expand hardware, secure-element, and application-credential migration; publish full security audit |
 | **Phase 3: Legacy Sunset** | 2029 – 2031 | Restrict and eventually eliminate classical ECDSA | Soft fork: legacy types accepted only from senders without a registered PQ key; grace period with automated migration, exchange partnerships, and device OTA; `iPACT` and `registerWithProof` ZK rescue remain open; **governance vote** on unmigrated accounts (preserve / time-locked freeze / burn) per §14 |
 | **Phase 4: PQ-Native** | Post-Sunset (2031+) | Complete the transition to PQ-only operation | Hard fork: legacy ECDSA transactions no longer processed; rescue paths remain for late migrants with valid pre-cutoff iPACTs; retain pure-hash consensus (`ecrecover` follows the §11 deprecation schedule); evaluate STARK aggregation for execution-layer verification and emerging PQ algorithms via §4.11; publish final migration report |
 
@@ -964,7 +964,7 @@ This IIP defines five maturity levels for IoTeX ecosystem participants (clients,
 | **3** | PQ-Hardened | Actively signs Type `0x05` for new activity; contract accounts expose a PQ verifier path. | ≥ 90% of last-N outbound transactions are Type `0x05`; PQ verifier path present in contract account. |
 | **4** | PQ-Enabled | Fully PQ-authenticated; no reliance on ECDSA for authentication. | All authentication is PQ; legacy types rejected for this account; for delegates, PQ-only attestations. |
 
-**Aggregate metrics** (published per epoch, for the network): share of value in PQ-Hardened+ accounts; share of transaction *count* that is Type `0x05`; delegate PQ-readiness (target: 24/24 by Phase 1); device PQ-readiness; contract-account PQ-readiness; and the §2.4 exposure census over time. These metrics are the scoreboard for the phase deadlines in §6.
+**Aggregate metrics** (published per epoch, for the network): share of value in PQ-Hardened+ accounts; share of transaction *count* that is Type `0x05`; delegate PQ-readiness (target: 36/36 consensus delegates, covering all 24 active block producers per epoch, by Phase 1); hardware/credential PQ-readiness; contract-account PQ-readiness; and the §2.4 exposure census over time. These metrics are the scoreboard for the phase deadlines in §6.
 
 ## 8. Guardrails
 
@@ -973,7 +973,7 @@ To prevent new quantum-vulnerable deployments as the network migrates:
 * **New key creation (Phase 0+):** official wallets MUST generate a PQ key alongside any new secp256k1 key and MUST surface the exposure status of any imported key.
 * **New contract accounts (Phase 1+):** a protocol-checked advisory (and, by Phase 3, a hard rule for protocol-endorsed templates) SHOULD flag any contract whose access control is ECDSA-only (`ecrecover`, `ecrecover`-based multisig), and the reference module (§4.12) SHOULD be the default template.
 * **Blocked after Phase 3:** the protocol MUST reject a legacy-type transaction from an account with a registered PQ key (already stated in §6). After Phase 4, the protocol MUST reject all legacy-type transactions.
-* **New DePIN devices (Phase 0+):** the DePIN PQ Device Identity Standard MUST require PQ-native provisioning (§4.8); a device shipped after a published date without a PQ identity is out of compliance.
+* **New hardware modules & application credentials (Phase 0+):** the IoTeX PQ Hardware & Credential Identity Standard MUST require PQ-native provisioning (§4.8); a hardware module or credential issuer provisioned after a published date without a PQ identity is out of compliance.
 * **Deployment checklist:** new smart contracts that manage value SHOULD use a published "PQ-ready" checklist, and tooling SHOULD warn on `ecrecover` usage.
 
 ## 9. Trigger Framework: Quantum and Non-Quantum Acceleration
@@ -1072,9 +1072,9 @@ During the transition, Type `0x05` transactions that include an ECDSA signature 
 
 IIP-66 consensus PQ-only mode (`QConPureHeight`, end-of-Phase-2 target per §6.1) remains required to remove residual dependence on the classical half, but — because the rule requires *both* signatures, not *either* — the hybrid window never weakens the per-attestation requirement below the stronger of the two halves.
 
-### 12.7 DePIN Device Security
+### 12.7 Constrained Hardware & Secure-Element Security
 
-IoT devices often have limited compute and long lifetimes. SLH-DSA-SHA2-192s is RECOMMENDED for devices that can tolerate its 16,224-byte signature (hash-only security); ML-DSA-65 is the alternative where size is critical. For extremely constrained devices, the gateway-mediated verification model (§4.8) applies. Because device keys are long-lived, devices SHOULD also publish an iPACT (§4.10.5) at provisioning time.
+Constrained hardware modules and secure elements often have limited compute and long operational lifetimes. SLH-DSA-SHA2-192s is RECOMMENDED for modules that can tolerate its 16,224-byte signature (hash-only security); ML-DSA-65 is the alternative where size is critical. For extremely constrained secure elements, the gateway-mediated verification model (§4.8) applies. Because hardware and secure-element keys are long-lived, modules SHOULD also publish an iPACT-Hardware commitment (§4.10.5) at provisioning time.
 
 ### 12.8 Multi-Assumption Robustness (new in this revision)
 
@@ -1123,7 +1123,7 @@ Several decisions in this IIP are genuinely contentious and MUST be made explici
 * **Voting mechanism and thresholds:** phase activations, the iPACT cutoff, the re-parameterization threshold (§4.11), and any emergency action MUST specify (a) who may propose, (b) the approval threshold (e.g., delegate super-majority plus community signal), and (c) the minimum notice period.
 * **Emergency powers:** governed per §10.
 * **T-break disclosure (normative):** the network MUST publicly state that, after T-break, accounts with already-exposed public keys and no pre-committed iPACT are **not recoverable** by cryptographic means, and MUST NOT imply otherwise in any advisory or UI.
-* **Cryptographic Review Committee (CRC).** A standing committee (distinct from the 24 delegates) is established to (a) assess trigger events (§9) and publish dated reports, (b) publish the impact assessment required by §4.11, and (c) recommend emergency actions to the governance body. Its membership, independence, conflict-of-interest rules, and publication obligations MUST be defined in the governance authorization. The CRC advises; it does not hold funds or keys.
+* **Cryptographic Review Committee (CRC).** A standing committee (distinct from the 36 consensus delegates) is established to (a) assess trigger events (§9) and publish dated reports, (b) publish the impact assessment required by §4.11, and (c) recommend emergency actions to the governance body. Its membership, independence, conflict-of-interest rules, and publication obligations MUST be defined in the governance authorization. The CRC advises; it does not hold funds or keys.
 
 ## 15. Activation and Parameters
 
@@ -1189,8 +1189,8 @@ To be developed as open-source public goods (repository links MUST be added here
 * **`iotex-pq-registry`:** PQ Key Registry, including the zkSTARK verifier integration and the §4.5 binding invariant.
 * **`iotex-pq-sdk`:** TypeScript/Go SDK extensions for key management, Type `0x05` construction, and proof generation.
 * **`iotex-pq-prover`:** Rust/SP1 circuits for address binding (§4.9 Path A) and mnemonic-preimage migration (§4.9 Path B).
-* **`iotex-pq-tee-service`:** TEE proving service for mobile/IoT migration.
-* **`iotex-pq-depin-sdk`:** DePIN device identity SDK with ML-DSA/SLH-DSA support and the §4.10.6 iPACT refresh semantics.
+* **`iotex-pq-tee-service`:** TEE proving service for mobile and constrained-hardware migration.
+* **`iotex-pq-hardware-sdk`:** Hardware, secure-element, and application-credential identity SDK with ML-DSA/SLH-DSA support and the §4.10.6 iPACT-Hardware refresh semantics.
 * **`PQVerifierLib.sol`:** migration library for contract accounts (§4.12).
 * **`iotex-stark-verifier`:** native FRI/STARK verification precompile (Option 1, §4.9) and the wrapped SP1 Solidity verifier (Option 2).
 * **`iotex-pq-consensus`:** pure-hash consensus signing module with volatile RAM-only XMSS + SLH-DSA per IIP-66 (§4.7).
@@ -1217,7 +1217,7 @@ To be developed as open-source public goods (repository links MUST be added here
 
 ### Revision 12 (2026-12-04)
 
-* Reduced scope to account, consensus, custody and DePIN authentication; reconciled section numbering and historical references.
+* Reduced scope to account, consensus, custody, and hardware/application-credential authentication; reconciled section numbering and historical references.
 * Relocated PQ verification to `0x64000B` and aligned native/governed dispatch with IIP-67.
 * Standardized `uint16 schemeId`, explicit packed offsets, ABI widths and Type `0x05` bundle framing while preserving native IIP-65/IIP-66 domains.
 * Enforced execution-height cipher tiers, the Category 3 SLH-DSA anchor floor, and strictly one-way anchor-authorized quarantine rotation; retained ordinary dual-lock enforcement.
@@ -1293,7 +1293,7 @@ Hardening pass following an expert review and fact-check of Revision 3.
 Incorporates the external technical review of Revision 2.
 
 **Consensus and threat model**
-20. **Consensus is now hash-based-first** (§4.7): SLH-DSA-192s or a stateful XMSS/leanXMSS construction is the primary delegate scheme; ML-DSA-87 is demoted to fallback. Added the 2.5-second signing-frequency analysis and the stateful-signature state-reuse hazard, with mandatory HSM state management and disaster-recovery controls.
+20. **Consensus is now hash-based-first** (§4.7): SLH-DSA-192s or a stateful XMSS/leanXMSS construction is the primary delegate scheme; ML-DSA-87 is demoted to fallback. Added the per-block signing-frequency analysis (updated to IoTeX's 5-second block time) and the stateful-signature state-reuse hazard, with mandatory HSM state management and disaster-recovery controls.
 21. **Added non-quantum triggers** (new §9.2, C1–C4) for classical/AI-accelerated cryptanalysis, and made the §6.2 emergency track activate on either axis. Graded the §4.11 response deadline (90 days for gradual; 7/30 days for structural events).
 22. **Revised the §4.11 substitution policy:** for high-value keys (consensus, admin), a structural break triggers a direct assumption-family replacement to hash-based signatures rather than parameter inflation; parameter-first remains for gradual weakening and for user keys.
 
@@ -1326,7 +1326,7 @@ Incorporates the external technical review of Revision 2.
 12. Added the re-parameterization trigger, owner, and dry-run requirement (§4.11).
 13. Added the mempool DoS policy (§12.5), consensus bandwidth/storage quantification (§4.7), and the `ecrecover` deprecation schedule (§11).
 14. Added the multisig/AA section and off-chain confirmation guidance (§4.12).
-15. Added the application-layer credential carve-out for DePIN (§4.8) and the iPACT-DePIN refinements (§4.10.6) — resolving both open questions raised in the PR review thread.
+15. Added the application-layer credential carve-out for hardware and application credentials (§4.8) and the iPACT-Hardware refinements (§4.10.6) — resolving both open questions raised in the PR review thread.
 
 **Structural and editorial**
 16. Renumbered duplicate sections 3.9/3.11; fixed the `[Google whitepaper}` link and the typos ("Likelyhood"→Likelihood, "at leas"→at least, "translation size"→transaction size, "Compatability"→Compatibility).
