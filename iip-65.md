@@ -814,6 +814,14 @@ ChainID `4691` (while pre-launch BunkerNet genesis configuration hashes are
 tracked during network bootstrap, the canonical block-0 header hash and
 resulting 32-byte `qsbDomain` vector are pinned at network cutover).
 
+*Network roles (see `IIP-63`):* **IoTeX Testnet** (`2` / `4690`) is IoTeX's
+production-mirror **Canary Testnet** tightly tracking Mainnet (`1` / `4689`) for
+release-candidate soaking and upgrade parity. **BunkerNet** (`3` / `4691`) is a
+separate, disruptive **experimental PQAI Testnet** where radical post-quantum
+and post-AI designs are tested openly without legacy constraints—experiments may
+succeed or fail and be discarded, and only battle-tested, audited features
+graduate via Canary Testnet into Mainnet.
+
 `qsbDomain` is a constant per network. Implementations MUST NOT derive the
 replay domain from the numeric chain ID alone. A network started from a copy of
 IoTeX state with a new genesis, or a private network reusing chain ID 1 or 2,
