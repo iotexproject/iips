@@ -18,8 +18,8 @@ Rather than asking token holders and delegates to evaluate four multi-hundred-pa
 
 1. **The Three Laws of PQAI Cryptography** — binding engineering invariants that every current and future cryptographic change on IoTeX must obey.
 2. **The Four-Pillar Architecture** — a unified map showing how `IIP-66` (Consensus & P2P), `IIP-65` (Assets & Staking), `IIP-64` (Accounts & Wallets), and `IIP-67` (BunkerNet & Forkless Cipher Evolution) fit together without duplicating authority.
-3. **Staged Rollout & Activation Gates** — separating zero-fork operational hardening (shipping immediately) from independently audited, independently activated Mainnet hard forks.
-4. **Clear Governance Scope** — defining exactly what a community vote on `IIP-63` ratifies and what still requires per-release verification before Mainnet activation.
+3. **The Three-Network R&D Model** — clearly distinguishing **IoTeX Mainnet** (production), **IoTeX Testnet** (production-mirror Canary), and **BunkerNet** (a brand-new, disruptive experimental PQAI Testnet where radical ideas can succeed or fail freely, and only proven technologies are absorbed into Mainnet).
+4. **Staged Rollout & Governance Scope** — separating zero-fork operational hardening (shipping immediately) from independently audited, independently activated Mainnet hard forks, and defining exactly what a community vote on `IIP-63` ratifies.
 
 ---
 
@@ -92,7 +92,7 @@ Any future `Standards Track` IIP touching signatures, hashes, commitments, rando
 | **Pillar 1: Consensus & P2P** | **[IIP-66](https://github.com/iotexproject/iips/pull/94)** | Pure-hash Roll-DPoS across 36 consensus delegates (rotating 24 active block producers per epoch, 5-second block time): cold `SLH-DSA` candidate root, `SLH-DSA` consensus sub-root, `XMSS` block/vote signing, incremental-SMT checkpoints, `EmergencyElectionFreeze`, and PQ-hardened P2P transport. | Law II, III, I | Draft (PR #94); P2P transport hardening merged |
 | **Pillar 2: Assets & Staking** | **[IIP-65](./iip-65.md)** | **Staking Bunker Mode**: native staking buckets locked behind offline `SLH-DSA` guard keys so staked `IOTX` continues voting and earning rewards while remaining immune to `secp256k1` compromise, plus harmonized multi-asset co-custody vaults. | Law II, III | Draft 3 **Passed** governance (#65, Nov 2026); Draft 6 harmonization in review ([PR #92](https://github.com/iotexproject/iips/pull/92)) |
 | **Pillar 3: Accounts & Wallets** | **[IIP-64](https://github.com/iotexproject/iips/pull/72)** | Same-`0x` post-quantum account upgrades (`Type 0x05` transactions, PQ Key Registry, `PubKey-ID` registration), zkSTARK hidden-key rescue, `iPACT` address-control pre-commitments, wallet (`ioPay`) & exchange migration, and staged legacy `secp256k1` sunset. | Law I, III | Draft Rev 12 (PR #72); scoped to Accounts & Ecosystem |
-| **Pillar 4: BunkerNet & Evolution** | **[IIP-67](https://github.com/iotexproject/iips/pull/95)** | **BunkerNet** public adversarial proving-ground testnet (`chainId 4691`), permissionless cryptographic bounty vaults (`BountyVaultRegistry`), deterministic `RV64IM` pluggable verifiers (`CipherRegistry`), and on-chain scheme quarantine circuit breakers. | Law I (with Law II anchor floor) | Draft 8 (PR #95) |
+| **Pillar 4: BunkerNet & Evolution** | **[IIP-67](https://github.com/iotexproject/iips/pull/95)** | **BunkerNet**—IoTeX's radical experimental PQAI Testnet (`chainId 4691`), distinct from the production-mirror Canary Testnet (`4690`)—plus permissionless cryptographic bounty vaults (`BountyVaultRegistry`), deterministic `RV64IM` pluggable verifiers (`CipherRegistry`), and on-chain scheme quarantine circuit breakers whose proven designs graduate into Mainnet. | Law I (with Law II anchor floor) | Draft 8 (PR #95) |
 
 ```mermaid
 flowchart TB
@@ -101,18 +101,36 @@ flowchart TB
     P1["<b>IIP-66 · PQAI Consensus</b><br/>Pure-hash Roll-DPoS (SLH-DSA + XMSS)<br/>36 delegates / 24 active · PQ P2P"]
     P2["<b>IIP-65 · PQAI Assets</b><br/>Staking Bunker Mode (SLH-DSA)<br/>Co-Custody Vaults"]
     P3["<b>IIP-64 · PQAI Accounts</b><br/>Same-0x PQ Upgrade · Type 0x05<br/>zkSTARK Rescue · ECDSA Sunset"]
-    P4["<b>IIP-67 · BunkerNet</b><br/>Adversarial Proving Ground<br/>RV64IM Verifiers · Circuit Breakers"]
+    P4["<b>IIP-67 · BunkerNet (Experimental Testnet)</b><br/>Radical PQAI R&D · RV64IM Verifiers<br/>Proven Tech Absorbed into Mainnet"]
 
     C --> P1
     C --> P2
     C --> P3
     C --> P4
 
-    P4 -. "CipherRegistry & Quarantine Snapshots" .-> P1
+    P4 -. "Proven Ciphers & Quarantine Snapshots" .-> P1
     P4 -. "Scheme Lifecycle & Harmonization" .-> P2
-    P4 -. "Pluggable Verifiers (RV64IM)" .-> P3
+    P4 -. "Proven Pluggable Verifiers (RV64IM)" .-> P3
     P2 -. "Safe Exit Target for Bunkered Stake" .-> P3
 ```
+
+---
+
+## Network Topology: Mainnet, Canary Testnet, and BunkerNet
+
+To innovate aggressively on post-quantum and post-AI security **without ever jeopardizing Mainnet stability**, IoTeX operates a deliberate **three-network architecture**:
+
+| Network | Chain ID (Native / EVM) | Role | Design Posture | Relationship to Mainnet |
+| :--- | :--- | :--- | :--- | :--- |
+| **IoTeX Mainnet** | `1` / `4689` | Production Layer-1 | Conservative, audited, zero unnecessary disruption | Absorbs **only** battle-tested, audited technologies proven upstream |
+| **IoTeX Testnet (Canary)** | `2` / `4690` | Production-Mirror Canary Testnet | Tightly tracks Mainnet for release-candidate soaking, delegate upgrade drills, and ecosystem/exchange parity | Final staging gate before every Mainnet release or hard fork |
+| **BunkerNet (Experimental PQAI Testnet)** | `3` / `4691` | Disruptive / Radical R&D Testnet | Unconstrained by Mainnet backward compatibility or Canary stability; tests bold, frontier PQAI designs in the open | **Not a separate L1 or token launch.** Experiments may succeed **or fail and be discarded**; only validated winners graduate to Canary Testnet and are absorbed into Mainnet |
+
+Why two distinct testnets are necessary:
+
+* **IoTeX Testnet (`4690`) is a Canary, not a laboratory.** Delegates, exchanges, wallets, and dApp teams depend on Testnet behaving like Mainnet so they can rehearse production upgrades (`v2.5.x`, hard-fork transitions, state replay) without surprise breakage.
+* **BunkerNet (`4691`) is an unconstrained PQAI laboratory.** Radical ideas—such as disabling all pairing/KZG precompiles from genesis, running full pure-hash consensus at scale, testing untrusted `RV64IM` signature modules, and running live AI red-team bounty challenges—require a clean-slate experimental testnet where breaking changes and resets are acceptable.
+* **Absorption, not fragmentation:** Anything deployed on `BunkerNet` is an experiment first. Mechanisms that underperform or reveal flaws are iterated or dropped cleanly on `BunkerNet`; mechanisms that prove resilient under real adversarial and performance load are hardened, staged on Canary Testnet (`4690`), externally audited, and absorbed into IoTeX Mainnet (`4689`).
 
 ### Clarifying the Role of `IIP-64` and `IIP-65`
 
@@ -127,11 +145,11 @@ A core safety principle of `IIP-63` is **decoupled delivery**: no single pillar 
 
 | Phase | Delivery Class | Included Workstreams | Mainnet Activation Gate |
 | :--- | :--- | :--- | :--- |
-| **Phase 0: Immediate Hardening** | **No Fork** (Client / CLI / Mempool) | • `go-p2p` + `go-libp2p v0.52` & Go 1.26 `X25519MLKEM768` TLS 1.3 transport<br>• `DisableNoise` anti-downgrade switch (`iotex-core#5104`)<br>• `DisableBlobTx` mempool admission guard (`iotex-core#5105`)<br>• Offline FIPS 205 `SLH-DSA` signing utility (`iotex-core#5106`) | Standard client release & testnet soak (already merged / shipping in `v2.5.x`) |
-| **Phase 1: Proving Ground** | **Public Testnet** (`BunkerNet`, `chainId 4691`) | • End-to-end live proving ground running `IIP-64/65/66/67` primitives<br>• Open cryptographic bounty arena & multi-region 24-node performance/stress benchmarks<br>• Wallet (`ioPay`), delegate signer, and explorer integration testing | Zero Mainnet consensus impact; public adversarial testing |
-| **Phase 2: Asset Shelter** | **Mainnet Hard Fork** (`QSBHeight`) | • `IIP-65` Stage 1: Staking Bunker Mode (`SLH-DSA` guard binding & offline exit)<br>• Standalone, zero runtime dependency on `IIP-64` or `IIP-67` | Independent security audit + testnet replay + client release sign-off |
-| **Phase 3: Consensus & Evolution** | **Mainnet Hard Forks** (`QConGuardHeight` → `QConDualHeight` → `QConPureHeight`, `BunkerEvolutionHeight`) | • `IIP-66`: Candidate root guard → dual-signed Roll-DPoS & SMT checkpoints → pure-hash consensus<br>• `IIP-67`: Mainnet `CipherRegistry` (`RV64IM`) & rapid scheme quarantine | Independent security audit + 24-node multi-region latency verification + ≥67% guarded delegate readiness for pure-hash cutover |
-| **Phase 4: Accounts & ECDSA Sunset** | **Mainnet Hard Forks** (`IIP64ActivationHeight`, staged sunset heights) | • `IIP-64`: Same-`0x` PQ accounts (`Type 0x05`), PQ Key Registry, `iPACT` / zkSTARK rescue<br>• `IIP-65` Stage 2 harmonization<br>• Milestone-gated legacy `secp256k1` sunset | Independent security audit + wallet/exchange ecosystem readiness + observable maturity metrics (`IIP-64 §7/§9`) |
+| **Phase 0: Immediate Hardening** | **No Fork** (Client / CLI / Mempool) | • `go-p2p` + `go-libp2p v0.52` & Go 1.26 `X25519MLKEM768` TLS 1.3 transport<br>• `DisableNoise` anti-downgrade switch (`iotex-core#5104`)<br>• `DisableBlobTx` mempool admission guard (`iotex-core#5105`)<br>• Offline FIPS 205 `SLH-DSA` signing utility (`iotex-core#5106`) | Standard client release & Canary Testnet (`4690`) soak (already merged / shipping in `v2.5.x`) |
+| **Phase 1: Experimental PQAI Testnet** | **Experimental Testnet** (`BunkerNet`, `chainId 4691`) | • Disruptive, clean-slate PQAI Testnet running radical `IIP-64/65/66/67` designs unconstrained by Mainnet compatibility<br>• Open cryptographic bounty trials & multi-region 24-node performance/stress benchmarks<br>• Wallet (`ioPay`), delegate signer, and explorer R&D—experiments may succeed or be discarded | Zero Mainnet or Canary Testnet impact; only proven designs graduate upstream |
+| **Phase 2: Asset Shelter** | **Mainnet Hard Fork** (`QSBHeight`) | • `IIP-65` Stage 1: Staking Bunker Mode (`SLH-DSA` guard binding & offline exit)<br>• Standalone, zero runtime dependency on `IIP-64` or `IIP-67` | Independent security audit + Canary Testnet (`4690`) replay + client release sign-off |
+| **Phase 3: Consensus & Evolution** | **Mainnet Hard Forks** (`QConGuardHeight` → `QConDualHeight` → `QConPureHeight`, `BunkerEvolutionHeight`) | • `IIP-66`: Candidate root guard → dual-signed Roll-DPoS & SMT checkpoints → pure-hash consensus<br>• `IIP-67`: Absorption of proven `CipherRegistry` (`RV64IM`) & rapid scheme quarantine into Mainnet | Proven on `BunkerNet` + independent security audit + 24-node multi-region latency verification + Canary Testnet soak + ≥67% guarded delegate readiness for pure-hash cutover |
+| **Phase 4: Accounts & ECDSA Sunset** | **Mainnet Hard Forks** (`IIP64ActivationHeight`, staged sunset heights) | • `IIP-64`: Same-`0x` PQ accounts (`Type 0x05`), PQ Key Registry, `iPACT` / zkSTARK rescue<br>• `IIP-65` Stage 2 harmonization<br>• Milestone-gated legacy `secp256k1` sunset | Proven on `BunkerNet` + independent security audit + Canary Testnet soak + wallet/exchange readiness + observable maturity metrics (`IIP-64 §7/§9`) |
 
 Every Mainnet hard-fork height MUST be gated through `blockchain/genesis/genesis.go` and `FeatureCtx`, with deterministic pre-fork and post-fork test coverage and backward-compatible historical replay.
 
@@ -144,12 +162,13 @@ To eliminate ambiguity for delegates and token holders voting on IoTeX Hub Gover
 ### A `YES` vote on `IIP-63` ratifies:
 1. **The Three Laws of PQAI Cryptography** as binding review criteria for all future IoTeX cryptographic proposals.
 2. **The Four-Pillar PQAI Architecture** (`IIP-64`, `IIP-65`, `IIP-66`, `IIP-67`) as the official Mainnet post-quantum roadmap, confirming that IoTeX will pursue pure-hash consensus (`IIP-66`) instead of `BLS12-381` consensus aggregation (`IIP-52` Part 2).
-3. **Authorization for Core Contributors and Delegates** to execute Phase 0 (non-fork hardening), launch and operate the `BunkerNet` public proving ground (Phase 1), and prepare audited Mainnet upgrade releases for Phases 2–4 in accordance with the specifications.
+3. **Authorization for Core Contributors and Delegates** to execute Phase 0 (non-fork hardening), launch and operate the **`BunkerNet` experimental PQAI Testnet** (Phase 1) alongside the existing Canary Testnet (`4690`), and prepare audited Mainnet upgrade releases (Phases 2–4) absorbing only technologies that prove themselves in open testing.
 
 ### A `YES` vote on `IIP-63` does NOT:
-1. **Bypass security audits or testnet verification.** Every Mainnet hard fork (Phases 2–4) remains contingent on published third-party cryptographic/protocol audits, deterministic replay verification, and public testnet soak.
-2. **Pre-commit fixed Mainnet block heights.** Exact activation heights are set per client release only after readiness gates are met and announced to delegates with sufficient upgrade lead time.
-3. **Approve unratified economic or tokenomic changes.** Any future proposal introducing new staking/bounty economic mechanics outside the scope of `IIP-64/65/66/67` MUST pass its own dedicated governance vote.
+1. **Commit Mainnet to unproven `BunkerNet` experiments.** `BunkerNet` is an experimental testnet where radical ideas may succeed or be discarded; only validated, audited components graduate to Canary Testnet (`4690`) and Mainnet (`4689`).
+2. **Bypass security audits or Canary Testnet verification.** Every Mainnet hard fork (Phases 2–4) remains contingent on published third-party cryptographic/protocol audits, deterministic replay verification, and Canary Testnet soak.
+3. **Pre-commit fixed Mainnet block heights.** Exact activation heights are set per client release only after readiness gates are met and announced to delegates with sufficient upgrade lead time.
+4. **Approve a new token or unratified economic changes.** `BunkerNet` is a zero-value experimental testnet, not a separate Layer-1 or token launch. Any future proposal introducing new Mainnet economic mechanics outside the scope of `IIP-64/65/66/67` MUST pass its own dedicated governance vote.
 
 ---
 
