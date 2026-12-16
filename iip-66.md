@@ -2785,8 +2785,14 @@ Within IoTeX's four-phase post-quantum migration roadmap:
   (`QConDualHeight`, hybrid `ECDSA ∧ XMSS`) once `>= 28` candidates within the
   top `36 + K` rank window have bound guards/sub-roots and §11 calibration
   gates pass.
-- **Phase II:** `IIP-67` `BunkerNet` proving ground and Mainnet `CipherRegistry`
-  deployment (`BunkerEvolutionHeight`).
+- **Phase II:** `IIP-67` **`BunkerNet` Experimental PQAI Testnet** (`ChainID = 3`,
+  `EVM ChainID = 4691`) and, once proven and audited, Mainnet `CipherRegistry`
+  absorption (`BunkerEvolutionHeight`). Distinct from IoTeX's existing
+  production-mirror **Canary Testnet** (`2` / `4690`), `BunkerNet` is a
+  disruptive experimental testnet where radical PQAI consensus and cipher designs
+  are stress-tested openly—experiments may succeed or be discarded, and only
+  validated designs graduate via Canary Testnet (`4690`) into Mainnet (`4689`)
+  per `IIP-63`.
 - **Phase III / IV:** Bunker Mode, `IIP-64` (`Type 0x05` / `PQKeyRegistry`
   accounts and §6.2 emergency-hold readiness), and `IIP-65` Stage 2
   (`QSBHarmonizeHeight`, Class A vaults and `ParamsV2` harmonization) alongside
