@@ -14,9 +14,15 @@ Stage-Prerequisites: BunkerNet Genesis (chainid 4691, Height >= 1, §2): standal
 
 ## Simple Summary
 
-This IIP specifies **BunkerNet**—a dedicated public IoTeX PQAI proving-ground
-network—and the on-chain protocol machinery that turns IoTeX Layer-1 into a
-self-evolving, self-healing cryptographic system:
+This IIP specifies **BunkerNet**—IoTeX's brand-new, disruptive **experimental
+PQAI Testnet** (`chainId 4691`), deliberately separate from IoTeX's existing
+production-mirror **Canary Testnet** (`chainId 4690`)—and the on-chain protocol
+machinery that turns IoTeX Layer-1 into a self-evolving, self-healing
+cryptographic system. On `BunkerNet`, IoTeX tests radical, forward-looking
+post-quantum and post-AI designs unconstrained by Mainnet backward compatibility;
+experiments are free to succeed or fail and be discarded, and only battle-tested,
+validated technologies graduate via Canary Testnet and independent audits to be
+absorbed into IoTeX Mainnet (`chainId 4689`):
 
 1. **Sandboxed Forkless Cipher Modules (`CipherRegistry`):** Signature and hash
    verifiers are indexed by a unified `uint16` `schemeId` and may be registered
@@ -51,15 +57,19 @@ lack multi-decade operational trust.
 This IIP introduces the **IoTeX Cryptographic Immune System** across four
 interlocking components:
 
-* **BunkerNet Chain Profile (§2):** A domain-separated, zero-value public IoTeX
-  adversarial proving ground (`BUNKERNET_EVM_CHAIN_ID = 4691`,
-  `BUNKERNET_NATIVE_CHAIN_ID = 3`) running `IIP-66`, `IIP-65`, and `IIP-64` from
-  genesis with all quantum-vulnerable elliptic-curve pairing and
-  polynomial-commitment precompiles disabled (`BN254` `0x06..0x08`, `KZG` `0x0a`
-  + `EIP-4844` `0x03`, `BLS12-381` `0x0b..0x11`) and `/iotex-pqtls/1.0.0`
-  (`TLS 1.3 X25519MLKEM768` + RFC 9266 `EXPORTER-iotex-p2p-pq-v1` initiator-first
-  mutual PQ authentication) enforced—distinct from IoTeX Mainnet (`4689`), which
-  anchors the real-value economic promotion league alongside `IIP-68`.
+* **BunkerNet Experimental PQAI Testnet Profile (§2):** A domain-separated,
+  zero-value **experimental PQAI Testnet** (`BUNKERNET_EVM_CHAIN_ID = 4691`,
+  `BUNKERNET_NATIVE_CHAIN_ID = 3`)—distinct from both IoTeX's existing
+  production-mirror **Canary Testnet** (`4690`, which tracks Mainnet tightly for
+  release-candidate soaking) and **IoTeX Mainnet** (`4689`). Built as an
+  unconstrained laboratory for disruptive PQAI experiments (not a competing L1 or
+  token launch), `BunkerNet` runs `IIP-66`, `IIP-65`, and `IIP-64` from genesis
+  with all quantum-vulnerable elliptic-curve pairing and polynomial-commitment
+  precompiles disabled (`BN254` `0x06..0x08`, `KZG` `0x0a` + `EIP-4844` `0x03`,
+  `BLS12-381` `0x0b..0x11`) and `/iotex-pqtls/1.0.0` (`TLS 1.3 X25519MLKEM768` +
+  RFC 9266 `EXPORTER-iotex-p2p-pq-v1` initiator-first mutual PQ authentication)
+  enforced. Experiments on `BunkerNet` may succeed or be discarded; only
+  validated designs are hardened on Canary Testnet and absorbed into Mainnet.
 * **Deterministic `RV64IM` Cipher Sandbox, `CipherRegistry`, and Pluggable Smart Accounts (§3):** Extends
   the `uint8` algorithm identifiers of `IIP-64` to a backward-compatible
   `uint16` namespace (`0x0001..0x00FF` native fast-paths, `0x0100..0x7FFF`
@@ -219,8 +229,18 @@ wall-clock time (`time.Now()`).
 
 ### 2. `BunkerNet` Network Profile
 
-`BunkerNet` is a permanent, public, incentivized adversarial network running
-`iotex-core` with the following genesis and protocol configuration:
+`BunkerNet` is IoTeX's **radical, disruptive experimental PQAI Testnet** running
+`iotex-core` (see `IIP-63` for the three-network charter). Whereas the existing
+**IoTeX Testnet (`chainId 4690`, native `2`)** functions as a production-mirror
+**Canary Testnet** tightly coupled to Mainnet (`chainId 4689`, native `1`) for
+release-candidate soaking and upgrade parity, `BunkerNet` (`chainId 4691`, native
+`3`) is a clean-slate experimental testnet where bold PQAI designs are tested
+openly without legacy constraints. `BunkerNet` is neither a separate Layer-1 nor
+a token launch: experiments run on `BunkerNet` may succeed or fail and be
+discarded, and **only proven, audited technologies graduate via Canary Testnet
+and are absorbed into Mainnet**.
+
+`BunkerNet` runs with the following genesis and protocol configuration:
 
 1. **Domain Separation:** `BUNKERNET_EVM_CHAIN_ID = 4691` (`0x1253`, versus
    Mainnet `4689` / Testnet `4690`) and `BUNKERNET_NATIVE_CHAIN_ID = 3`
