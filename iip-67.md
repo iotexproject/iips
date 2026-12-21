@@ -111,7 +111,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | `G_PUBKEY_LOAD_BASE` | `2,100` gas | Per-lookup metadata charge |
 | `G_PUBKEY_LOAD_WORD` | `100` gas / 32 bytes | Per-word load charge for cached public-key material |
 
-EVM contracts (`CipherRegistry`, `BountyVaultRegistry`, `PluggableCipherAccount`), `Type 0x05`, and SelfTest / Commit / Quarantine transcripts MUST bind `uint64_be(evmChainId)` (`4691`). Native `iotex-core` `IIP-65` / `IIP-66` protocol envelopes MUST bind `uint32_be(nativeChainId)` (`3`) per their respective specifications.
+EVM contracts (`CipherRegistry`, `BountyVaultRegistry`, `PluggableCipherAccount`), `EIP-8141` (`Type 0x06`), and SelfTest / Commit / Quarantine transcripts MUST bind `uint64_be(evmChainId)` (`4691`). Native `iotex-core` `IIP-65` / `IIP-66` protocol envelopes MUST bind `uint32_be(nativeChainId)` (`3`) per their respective specifications.
 
 ---
 
@@ -133,7 +133,7 @@ Per [IIP-63](./iip-63.md), IoTeX maintains three distinct networks:
 2. **Active PQAI Stack from Genesis (`Height >= 1`):**
    * `IIP-66` Roll-DPoS consensus (36 consensus delegates, 24 active block producers per epoch, 2.5-second blocks, hash-based `XMSS` + `SLH-DSA` endorsements and hourly checkpoints).
    * `IIP-65` **Asset Shelter** native staking protection.
-   * `IIP-64` PQAI Accounts (`0x64000B` shared verifier precompile, `PQKeyRegistry` `0x640001`, `Type 0x05` transactions, unified `uint16` algorithm IDs, and `PQ_ONLY` enrollment, which disables legacy `EIP-7702` delegations per `IIP-64`).
+   * `IIP-64` PQAI Accounts (`0x64000B` shared verifier precompile, Ethereum Hegotá `EIP-8141` `Type 0x06` Frame Transactions, frozen Hegotá permanent EOA ECDSA-retirement, `EIP-8151` `ecRecover` guard, and unified `uint16` algorithm IDs).
    * **Quantum-Vulnerable Pairing & Polynomial-Commitment Precompile Sunset (`Height >= 1`):** Disable `BN254` (`0x06..0x08`), `KZG` (`0x0a`) + `EIP-4844` blobs (`0x03`), and `BLS12-381` (`0x0b..0x11`) on `BunkerNet` from genesis.
    * **Dedicated `BunkerNet` EVM Gas Limits (`Height >= 1`):** `BunkerNet` configures its own genesis EVM gas limits—`BUNKERNET_BLOCK_GAS_LIMIT = 200,000,000` gas and `MAX_TX_GAS_BUNKERNET = 150,000,000` gas (independent of IoTeX Mainnet's 25M Wake block gas limit)—so worst-case `100M`-gas 4-call signature vault creation and `50M`-gas 2-call hash collision reveals are strictly transaction- and block-reachable on `BunkerNet`.
    * `IIP-67` `RV64IM` sandbox precompile (`0x67000C`), `CipherRegistry` (`0x670001`) with `0x8000..0xFFFF` arena registration enabled, and `BountyVaultRegistry` (`0x670002`).
@@ -369,7 +369,7 @@ To test arbitrary registered stateless signature schemes (`uint16 schemeId` in `
          keccak256(abi.encode(uint256(keccak256("iotex.bunkernet.PluggableCipherAccount.v1")) - 1))
          & ~bytes32(uint256(0xff))
      ```
-   * **`EIP-7702` delegated EOAs are NOT supported as PQ-secure smart accounts:** an unguarded EOA retains classical `secp256k1` delegation-replacement authority via Type `0x04` authorizations before account code executes, while enrolling an EOA in `IIP-64` `PQ_ONLY` clears/disables `EIP-7702` delegations altogether. Users seeking PQ-protected same-`0x` EOAs use native `IIP-64` (`Type 0x05`) directly; users testing arbitrary `RV64IM` schemes via `PluggableCipherAccount` deploy a dedicated `CREATE2` contract account.
+   * **Mutable `EIP-7702` (`0xef0100`) delegated EOAs are NOT supported as PQ-secure smart accounts:** an unguarded `0xef0100` EOA retains classical `secp256k1` delegation-replacement authority via Type `0x04` authorizations before account code executes. Users seeking PQ-protected same-`0x` EOAs lock ECDSA retirement via `IIP-64` (`PQ_LOCKED_EOA` + `EIP-8141` `Type 0x06`); users testing arbitrary `RV64IM` schemes via `PluggableCipherAccount` deploy a dedicated `CREATE2` contract account.
 3. **Strict Anchor Recovery Hierarchy & Nonce Isolation:**
    * `uint64 recoveryNonce` is strictly isolated from `uint64 execNonce` (and from `ERC-4337` v0.7 `EntryPoint` nonces). Active-key methods increment only `execNonce` and MUST NEVER mutate `recoveryNonce`.
    * **Mandatory `TIER_2_ANCHOR` recovery key:** Whenever the active scheme is not itself `TIER_2_ANCHOR` (e.g., `TIER_0_SHADOW`, `TIER_1_COMBINER`, or `TIER_2_ACTIVE` on `BunkerNet`), the account MUST configure a non-empty stateless `TIER_2_ANCHOR` recovery key (`recoverySchemeId != 0 && recoveryPubKeyHash != bytes32(0)`).
@@ -499,7 +499,7 @@ configHash = SHA256(
 
 #### 4.3 Commit–Reveal, Top-Level Anti-Revert Enforcement, and Conservation
 
-1. **Commit (`commitBreak`, top-level `callDepth == 0`):** Requires **top-level call frame only (`callDepth == 0`, direct EOA or `Type 0x05` transaction to `BOUNTY_VAULT_ADDR`, matching `revealBreak`)** so smart-contract accounts (such as `PluggableCipherAccount`) cannot lock commit bonds they would be unable to reveal. Requires `ACTIVE` and `block.number < lockUntilBlock`. First prunes expired unresolved commits (scanning at most `16` live slots). Let `k` be the live count; requires `k < 16`, at most one live commit per claimant address, and exact bond `CLAIM_BOND * (1 + k)^2`. Stores `bondPaid`, `bondRemaining = bondPaid`, `lastFailedRevealBlock = 0`, `commitBlock = block.number`, and `commitCongestedBaseline = breakLaneCongestedBlocks`:
+1. **Commit (`commitBreak`, top-level `callDepth == 0`):** Requires **top-level call frame only (`callDepth == 0`, direct EOA or `EIP-8141` `Type 0x06` sender frame to `BOUNTY_VAULT_ADDR`, matching `revealBreak`)** so smart-contract accounts (such as `PluggableCipherAccount`) cannot lock commit bonds they would be unable to reveal. Requires `ACTIVE` and `block.number < lockUntilBlock`. First prunes expired unresolved commits (scanning at most `16` live slots). Let `k` be the live count; requires `k < 16`, at most one live commit per claimant address, and exact bond `CLAIM_BOND * (1 + k)^2`. Stores `bondPaid`, `bondRemaining = bondPaid`, `lastFailedRevealBlock = 0`, `commitBlock = block.number`, and `commitCongestedBaseline = breakLaneCongestedBlocks`:
    ```text
    commitHash = keccak256(
        "IoTeX-BunkerNet-Commit-v3" || uint64_be(evmChainId)

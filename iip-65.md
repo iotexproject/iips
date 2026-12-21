@@ -108,7 +108,7 @@ bucket reverts to 1-of-1 primary `SLH-DSA` protection without ever downgrading t
 ECDSA. Every inner action strictly requires at most two `SLH-DSA` signatures
 (`<= 34,000` bytes decoded / `~32.8 KiB` Web3 ABI calldata, comfortably inside
 the `48 KiB` execution-data cap with ECDSA or compact `ML-DSA-65` sponsors;
-full `SLH-DSA` or hybrid `Type 0x05` sponsor envelopes use `IIP-64`'s `64 KiB`
+full `SLH-DSA` or hybrid `EIP-8141` (`Type 0x06`) sponsor envelopes use `IIP-64`'s `96 KiB`
 outer cap).
 
 Once sheltered, legacy ECDSA mutations fail with `ErrBucketGuarded`, while
@@ -636,10 +636,10 @@ zero runtime dependency on `IIP-64` or `IIP-67`:
   34,000` bytes native (`~32.8 KiB` max Web3 ABI calldata), remaining well
   inside the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA
   (`~33.0 KiB` total) or compact `ML-DSA-65` sponsors (`~36.3 KiB` total). When
-  relayed inside a full `IIP-64` `Type 0x05` outer envelope using an
+  relayed inside a full `IIP-64` `EIP-8141` (`Type 0x06`) outer envelope using an
   `SLH-DSA-192s` sponsor (`~49.2 KiB` total) or a hybrid `ML-DSA-87 +
-  SLH-DSA-192s` sponsor (`~56.4 KiB` total), universal `Type 0x05` PQ sponsor
-  support relies on `IIP-64`'s `65,536`-byte (`64 KiB`) `Type 0x05` outer
+  SLH-DSA-192s` sponsor (`~56.4 KiB` total), universal `EIP-8141` PQ sponsor
+  support relies on `IIP-64`'s `98,304`-byte (`96 KiB`) `Type 0x06` outer
   transaction cap (plus outer signature verification gas billed to the
   sponsor). Inner verification costs `2 × G_VERIFY = 300,000` gas (~3.57 M
   inner intrinsic gas total, §8).
@@ -1006,11 +1006,11 @@ interval** (`34,560 blocks/day`, `1,440 blocks/epoch`).
   Because `k` never exceeds 2 (§6.1), every inner action fits within `34,000`
   bytes native (`~32.8 KiB` Web3 ABI calldata), remaining comfortably inside
   the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA or
-  compact `ML-DSA-65` sponsors. Full outer `IIP-64` `Type 0x05` PQ-sponsored
+  compact `ML-DSA-65` sponsors. Full outer `IIP-64` `EIP-8141` (`Type 0x06`) PQ-sponsored
   envelopes are larger (`~49.2 KiB` with an `SLH-DSA-192s` sponsor and `~56.4
-  KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sponsor); universal `Type 0x05`
-  PQ sponsor support therefore relies on `IIP-64`'s `65,536`-byte (`64 KiB`)
-  `Type 0x05` outer transaction cap, plus the outer signature verification gas
+  KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sponsor); universal `EIP-8141`
+  PQ sponsor support therefore relies on `IIP-64`'s `98,304`-byte (`96 KiB`)
+  `Type 0x06` outer transaction cap, plus the outer signature verification gas
   billed to the sponsor.
 * **Intrinsic gas:** `G_BASE + G_BYTE·size + k·G_VERIFY`, where `k ∈ {1, 2}` is
   the number of inner `SLH-DSA` verifications the action carries (`k = 1` for
@@ -1018,7 +1018,7 @@ interval** (`34,560 blocks/day`, `1,440 blocks/epoch`).
   or `coSignerSig`). A 1-sig bind or op of about 16.3 KB costs about 1.79 M gas;
   a 2-sig bind or op of about 32.6 KB costs about 3.57 M gas (`2 × G_VERIFY =
   300,000` verification gas). At the 1 Qev (10^12 Rau) minimum gas price, that
-  is about 1.79 IOTX and 3.57 IOTX (outer `Type 0x05` PQ sponsor verification
+  is about 1.79 IOTX and 3.57 IOTX (outer `EIP-8141` `Type 0x06` PQ sponsor verification
   gas, when used under `IIP-64`, is billed additionally to the sponsor). Exact
   size and gas vectors are in `assets/iip-qsb/vectors/` (see Test Cases). The
   usual envelope rules (gas price, limit) apply unchanged.
@@ -1882,8 +1882,8 @@ The following must be covered before activation:
     2-byte protobuf tags on fields `16–22`) confirm inner decoded size `<=
     32,646` B (`<= MAX_OP_2SIG_SIZE = 34,000` B, `~32.8 KiB` max Web3 ABI
     calldata, fitting inside `49,152` B with ECDSA or `ML-DSA-65` sponsors and
-    inside `IIP-64`'s `65,536`-byte `64 KiB` outer cap with `SLH-DSA-192s` or
-    hybrid `Type 0x05` sponsors) and `2 × G_VERIFY = 300,000` inner
+    inside `IIP-64`'s `98,304`-byte `96 KiB` outer cap with `SLH-DSA-192s` or
+    hybrid `EIP-8141` `Type 0x06` sponsors) and `2 × G_VERIFY = 300,000` inner
     verification gas.
 * `WITHDRAW` deleting the guard.
 * Both storage backends, including historical guard reads and `_anchorRing`
