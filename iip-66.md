@@ -830,7 +830,10 @@ those buckets via `op = 10` before transferring.
    stays set so staging the replacement key NEVER resurrects the revoked
    epoch-start sub-root key during `currentEpoch`.
 
-**Sponsor.** The outer sender pays gas and advances only its own account nonce.
+**Sponsor.** The authenticated outer transaction sender advances only its own
+account nonce (for `EIP-8141` `Type 0x06` frame transactions where sender and
+gas payer may differ, `sponsor` binds strictly to `tx.sender`, while gas fees
+are settled by the frame `payer`).
 If `sponsor` is non-empty it MUST equal that sender (`ErrUnauthorizedOperator`).
 Empty means bearer authorization. A relayer cannot change the effect, but can
 execute a copied bearer operation first and cause another sponsor to pay for a

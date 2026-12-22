@@ -111,7 +111,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | `G_PUBKEY_LOAD_BASE` | `2,100` gas | Per-lookup metadata charge |
 | `G_PUBKEY_LOAD_WORD` | `100` gas / 32 bytes | Per-word load charge for cached public-key material |
 
-EVM contracts (`CipherRegistry`, `BountyVaultRegistry`, `PluggableCipherAccount`), `EIP-8141` (`Type 0x06`), and SelfTest / Commit / Quarantine transcripts MUST bind `uint64_be(evmChainId)` (`4691`). Native `iotex-core` `IIP-65` / `IIP-66` protocol envelopes MUST bind `uint32_be(nativeChainId)` (`3`) per their respective specifications.
+EVM contracts (`CipherRegistry`, `BountyVaultRegistry`, `PluggableCipherAccount`) and SelfTest / Commit / Quarantine transcripts MUST bind `uint64_be(evmChainId)` (`4691`), and `EIP-8141` (`Type 0x06`) transactions MUST encode `chain_id` as the canonical RLP integer `4691`. Native `iotex-core` `IIP-65` / `IIP-66` protocol envelopes MUST bind `uint32_be(nativeChainId)` (`3`) per their respective specifications.
 
 ---
 
@@ -499,7 +499,7 @@ configHash = SHA256(
 
 #### 4.3 Commit–Reveal, Top-Level Anti-Revert Enforcement, and Conservation
 
-1. **Commit (`commitBreak`, top-level `callDepth == 0`):** Requires **top-level call frame only (`callDepth == 0`, direct EOA or `EIP-8141` `Type 0x06` sender frame to `BOUNTY_VAULT_ADDR`, matching `revealBreak`)** so smart-contract accounts (such as `PluggableCipherAccount`) cannot lock commit bonds they would be unable to reveal. Requires `ACTIVE` and `block.number < lockUntilBlock`. First prunes expired unresolved commits (scanning at most `16` live slots). Let `k` be the live count; requires `k < 16`, at most one live commit per claimant address, and exact bond `CLAIM_BOND * (1 + k)^2`. Stores `bondPaid`, `bondRemaining = bondPaid`, `lastFailedRevealBlock = 0`, `commitBlock = block.number`, and `commitCongestedBaseline = breakLaneCongestedBlocks`:
+1. **Commit (`commitBreak`, top-level `callDepth == 0`):** Requires **top-level call frame only (`callDepth == 0`, direct EOA transaction or top-level `EIP-8141` `Type 0x06` `SENDER` frame targeting `BOUNTY_VAULT_ADDR`, matching `revealBreak`)** so outer wrapper contracts cannot wrap and revert slash/cooldown state changes (both EOAs and contract accounts originating top-level `EIP-8141` `SENDER` frames are supported). Requires `ACTIVE` and `block.number < lockUntilBlock`. First prunes expired unresolved commits (scanning at most `16` live slots). Let `k` be the live count; requires `k < 16`, at most one live commit per claimant address, and exact bond `CLAIM_BOND * (1 + k)^2`. Stores `bondPaid`, `bondRemaining = bondPaid`, `lastFailedRevealBlock = 0`, `commitBlock = block.number`, and `commitCongestedBaseline = breakLaneCongestedBlocks`:
    ```text
    commitHash = keccak256(
        "IoTeX-BunkerNet-Commit-v3" || uint64_be(evmChainId)

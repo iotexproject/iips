@@ -644,13 +644,18 @@ zero runtime dependency on `IIP-64` or `IIP-67`:
   sponsor). Inner verification costs `2 × G_VERIFY = 300,000` gas (~3.57 M
   inner intrinsic gas total, §8).
 
-**Roles.** The authenticated outer sender is the **sponsor**. It pays gas and
-advances its own account nonce, and has no other effect. The guard is the bucket
+**Roles.** The authenticated outer transaction **sender** is the **sponsor**
+(for `EIP-8141` `Type 0x06` frame transactions where execution sender and gas
+payer can differ, `sponsor` binds strictly to `tx.sender`, while gas payment is
+settled by the `ApprovePayment` **payer**). It advances its own account nonce
+and has no other effect on bucket authority. The guard is the bucket
 **authority**. The sponsor may be any account, including the owner. Handlers
 MUST receive the guard authorization explicitly, as the grant of §10 scoped to
 `(bucketIndex, generation, nonce, op)`. It MUST NOT be implemented as a general
 flag that bypasses ownership checks, and every handler MUST act on
-`GuardedBucketOp.bucketIndex` only.
+`GuardedBucketOp.bucketIndex` only. *(Note: native `G_VERIFY` calibration
+MUST be reconciled with `IIP-64 §3.4` pure-Go `SLH-DSA-192s` benchmarks prior
+to Mainnet activation.)*
 
 **Sponsor binding.** If `sponsor` is non-empty, the authenticated outer sender
 MUST equal it (`ErrUnauthorizedOperator`). An empty `sponsor` makes the op a
