@@ -707,7 +707,39 @@ validatorSetHash = keccak256(
 
 A single shared validator set (e.g., 24 delegates) cannot simultaneously run N mutually incompatible experimental consensus signature schemes without risking liveness or consensus divergence. `BunkerNet` solves this via a **Hub-and-Subnets star topology** inspired by light-client-verified hub architectures (Polkadot Relay-Chain ring / Cosmos Hub IBC `08-wasm` star topology), tailored specifically for post-quantum cryptography R&D:
 
-![IoTeX BunkerNet (IIP-67) — Post-Quantum Hub & Pluggable Consensus Subnets](./assets/iip-67-hub-subnets-topology.png)
+```text
++-----------------------------------+                     +-----------------------------------+
+| Subnet 0x9001  [ACTIVE]           |                     | Subnet 0x9002  [ACTIVE]           |
+| CompactMQ-GF256 (Sidecar SDK)     |                     | Alice WOTS-Quorum                 |
+| SubnetInboxOutbox (depth-32 tree) |                     | Sender: RV64IM WOTS (Type 0x06)   |
++----------+-------------+----------+                     +----------+-------------+----------+
+           |             ^                                           |             ^
+  VerifyQC |             | Hub Anchor                       VerifyQC |             | Hub Anchor
+ (128B+qc) |             | (SLH-DSA 0x0012                 (128B+qc) |             | (SLH-DSA 0x0012
+           v             |  via 0x64000B)                   + srcSeq v             |  via 0x64000B)
+      +---------------------------------------------------------------------------------+
+      |                       BunkerNet Hub (EVM 4691 / Native 3)                       |
+      |                    IIP-66 Roll-DPoS Anchor (SLH-DSA / XMSS)                     |
+      |                                                                                 |
+      |  LightClientRegistry  ---> 0x67000C RV64IM Sandbox (Mode B Raw-Frame VerifyQC)  |
+      |                            50M Break Lane for 1-tx submitFraudProof             |
+      |                                                                                 |
+      |  SubnetEscrowRouter   ---> Escrow Firewall: totalOut(s) <= totalEscrowed(s)     |
+      |                            PQ-ICM Route: 0x9002 (srcSeq) -> Hub (hubSeq) -> ... |
+      |                                                                                 |
+      |  Hegota Accounts      ---> Type 0x06 FrameTx / 0xef0101 / 0x64000B              |
+      |                            RV64IM <-> NIST <-> ECDSA (shared 20-byte 0x space)  |
+      +---------------------------------------------------------------------------------+
+           ^                                                         ^             |
+           |  [X] FIREWALL BLOCKED                          VerifyQC |             | Hub Anchor
+      1-tx X  (checkpoints & escrow halted;                (128B+qc) |             | + PQ-ICM Claim
+FraudProof |   bounty paid; zero contagion)                          |             v (hubSeq, Merkle)
++----------+------------------------+                     +----------+-------------+----------+
+| Subnet 0x9004  [QUARANTINED]      |                     | Subnet 0x9003  [ACTIVE]           |
+| Canary-Trunc16 (Red-Team Target)  |                     | Bob WOTS-Quorum                   |
+| Conflicting headers -> Halted     |                     | Recipient: ML-DSA / ECDSA         |
++-----------------------------------+                     +-----------------------------------+
+```
 
 ```mermaid
 sequenceDiagram
@@ -889,7 +921,7 @@ Implementations MUST pass these normative conformance tests on `BunkerNet` befor
 * **Draft 10 (2026-12-24):** Expanded `BunkerNet` into a **Post-Quantum Hub & Pluggable Consensus Subnets** architecture (§6) and aligned accounts with Hegotá `IIP-64`:
   * Added **§6 BunkerNet Hub & Pluggable PQ Consensus Subnets**: specified `LightClientRegistry` (`0x9001+`, deterministic `RV64IM` `VerifyQC` verification via `0x67000C.execute`, canonical `128-byte + qcBytes` frame, `thresholdDen <= 64` bitmap bounds, live on-chain scorecard telemetry, and 1-tx conflicting-header `submitFraudProof` quarantine + bounty payout), `SubnetEscrowRouter` & `SubnetInboxOutbox` (star-topology zero-inflation Escrow Firewall `totalOut(subnet) <= totalEscrowed(subnet)`, depth-32 `O(log N)` incremental binary Merkle trees, single Hub `SLH-DSA-SHA2-192s` anchor light client via `0x64000B`), Track A (community BYO-nodes) vs. Track B (24-node wind tunnel), the 4-function `ConsensusCryptoPlugin` SDK + isolated Unix-domain-socket JSON-RPC Sidecar (`bunkernet-cli`), and measured public reference telemetry (`CompactMQ-GF256`, `WOTS-w16-Merkle-Quorum`, `Canary-Trunc16-RedTeam`).
   * Aligned §2.2, §3.4, and §4.3 with Hegotá `IIP-64` (`iotexproject/iips#98`, Hegotá `devnet-0` `EIP-8141` `Type 0x06 FrameTx` + `EIP-7851` `0xef0101` + unified `0x64000B`): added §3.4.1 (`BunkerNetProofVerifierAdapter` + `BunkerNetPQAccount`) enabling seamless cross-cipher transfers across `0x8000..0xFFFF` RV64IM, `0x0001..0x7FFF` NIST, and classical ECDSA accounts while retaining `PluggableCipherAccount` (§3.4.2) for `ERC-4337` / `PubKey-ID` experiments and clarifying the BunkerNet-only `PROOF`-frame extension.
-  * Hardened §1, §3.2, §4.1, §4.3, §6, Test Cases, and Security Considerations after adversarial specification review: distinguished Structured Cipher ABI v1 vs. Raw-Frame `0x67000C.execute` Mode B, integrated `LightClientRegistry.submitCheckpoint` (ordinary pool) and `submitFraudProof` (`50M` break lane) into block sandbox budgets, tightened `DELEGATECALL`/`CALLCODE` and `MAX_SANDBOX_INPUT_BYTES` guards, specified exact `srcSeq -> hubSeq` leaf rewriting, consume-once replay + CEI rollback rules, separate Hub escrow and subnet liquidity reserve equations, canonical depth-32 Merkle tree constants, in-flight quarantine disposition, and added the Hub & Subnets topology diagram (`./assets/iip-67-hub-subnets-topology.png`) and cross-subnet sequence diagram.
+  * Hardened §1, §3.2, §4.1, §4.3, §6, Test Cases, and Security Considerations after adversarial specification review: distinguished Structured Cipher ABI v1 vs. Raw-Frame `0x67000C.execute` Mode B, integrated `LightClientRegistry.submitCheckpoint` (ordinary pool) and `submitFraudProof` (`50M` break lane) into block sandbox budgets, tightened `DELEGATECALL`/`CALLCODE` and `MAX_SANDBOX_INPUT_BYTES` guards, specified exact `srcSeq -> hubSeq` leaf rewriting, consume-once replay + CEI rollback rules, separate Hub escrow and subnet liquidity reserve equations, canonical depth-32 Merkle tree constants, in-flight quarantine disposition, and added a pure-text Ethereum-EIP-style Hub & Subnets topology schematic and cross-subnet sequence diagram in §6.1.
 
 * **Draft 9 (2026-12-16):** Clean scope reset aligned 100% with [IIP-63](./iip-63.md) Rev 2 and security review findings: scoped `IIP-67` strictly as the standalone, zero-value `BunkerNet` experimental PQAI testnet (`4691` / `3`) with explicit non-automatic Mainnet graduation gate and dedicated genesis EVM gas limits (`BUNKERNET_BLOCK_GAS_LIMIT = 200M`, `MAX_TX_GAS_BUNKERNET = 150M`); removed the Mainnet economic promotion league, automatic promotion mechanics, and all external staking-bounty dependencies; locked 2.5-second block arithmetic (`1,440` = 1h, `34,560` = 1d, `483,840` = 14d, `1,036,800` = 30d); removed dishonest-delegate canary payout vaults and decoupled challenge horizons from 1-hour epochs; renamed challenge modes accurately (`MODE_SIG_FIXED_MSG_FORGERY`, `MODE_HASH_CANONICAL_SECOND_PREIMAGE`); raised `BunkerNet` sandbox budgets to `150M` block / `100M` ordinary / `50M` reserved break lane and capped `MAX_MODULE_BYTES` at `40 KiB` for single-tx upload; added top-level `callDepth == 0` enforcement on `commitBreak`, `revealBreak`, and `proveHashCollision` plus `G_SETTLE_RESERVE = 250,000` gas retention to prevent trapped contract commits, outer-revert slash rollback, and top-level OOG slash rollback; restricted `PluggableCipherAccount` strictly to stateless schemes (`flags == 0`) deployed as dedicated `CREATE2` `EIP-1167` contract accounts (`EIP-7702` EOAs not supported) with strict one-way anchor recovery; clarified epoch-boundary snapshot immutability, finalization revocation re-checks, and shipped vs. experimental P2P transport status; aligned terminology with *Asset Shelter (`IIP-65`)* and `IIP-64`'s unified `uint16` namespace.
 * **Drafts 2–8 (2026-12-04 – 2026-12-11):** Iterative hardening of the `RV64IM` 63-mnemonic sandbox (`0x67000C`), `CipherRegistry` (`0x670001`), flat-blob `PubKey-ID` cache (`"BUNKERNET_PUBKEY_V2"`), `BountyVaultRegistry` (`0x670002`), `VAULT_LOCAL` vs. `SCHEME_WIDE` isolation, `ERC-7201` smart-account storage, and stateful `17/24` `attestQuarantine`.
