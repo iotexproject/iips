@@ -606,14 +606,18 @@ zero runtime dependency on `IIP-64` or `IIP-67`:
   Because both sign the same signature-free `CALL` transcript under distinct
   FIPS 205 contexts, the owner and institution can sign offline in parallel.
   Neither party can unilaterally move funds while the term is active.
-* **Passive expiry (`blockHeight >= coSignerExpiryHeight`):** When the chain
+* **Passive expiry (`blockHeight >= coSignerExpiryHeight`) & ECDSA Sunset Cover Condition:** When the chain
   reaches `coSignerExpiryHeight`, co-signer authority expires automatically with
   **no** on-chain transaction, cancellation race, or veto window. The bucket
   seamlessly reverts to Scenario 1 (1-of-1 `SLH-DSA` under `publicKey`, never
   downgrading to classical ECDSA), and the owner may operate, rotate, or attach
-  a new co-signer unilaterally with `publicKey`. To maintain continuous
-  co-custody with a trusted institution, both parties mutually co-sign
-  `RENEW_COSIGNER` before `coSignerExpiryHeight`.
+  a new co-signer unilaterally with `publicKey`. Because **both** the active
+  2-of-2 path and the post-expiry unilateral owner fallback are pure `SLH-DSA`
+  (zero ECDSA dependency), Scenario 2 inherently satisfies the ECDSA Sunset
+  *cover condition* (`IIP-64` §6.3): retiring legacy ECDSA at `PQSunsetHeight`
+  cannot allow either party to freeze the other's staked funds. To maintain
+  continuous co-custody with a trusted institution, both parties mutually
+  co-sign `RENEW_COSIGNER` before `coSignerExpiryHeight`.
 * **Strict `<= 2 SLH-DSA signatures` cap (never 3 signatures):** Operations that
   introduce a new primary guard key (`ROTATE` and `TRANSFER + newGuard`, which
   carry `newGuard.acceptSig`) and `SET_COSIGNER` (which carries
@@ -1549,7 +1553,19 @@ okm = HKDF-Expand(prk, info = "slh-dsa-sha2-192s" || uint32_be(vaultIndex)
 * The mnemonic SHOULD have 24 words (256 bits of entropy) from a
   cryptographically secure generator. The guard key is no stronger than its
   seed, and a 12-word mnemonic (128 bits) caps it below the category-3 target of
-  §2.
+  §2 and compresses multi-target security margins across large wallet
+  populations.
+* **No mixed hypertree pruning across a shared seed:** Signers MUST NOT share a
+  seed or derivation path between a non-standard pruned-hypertree `SLH-DSA`
+  implementation (which substitutes dummy subtrees to accelerate constrained
+  devices) and a standard unpruned `FIPS 205` signer. Otherwise both signers
+  derive the same top-layer `WOTS+` one-time keys and sign distinct child
+  subtree roots, enabling an attacker observing two signatures to graft a forged
+  subtree and forge arbitrary signatures under *both* public keys.
+* **No placeholder / shared-secret dummy keys:** Wallets and custodians MUST
+  NOT register publicly known or intentionally published `SLH-DSA` keys as
+  primary guards or Scenario 2 co-signers to superficially satisfy compliance or
+  migration checks (preventing Luke Childs–style dummy-backup bypasses).
 * After creating a guard seed, wallets SHOULD have the user verify the backup by
   re-deriving the key from it and comparing the public key before the first
   bind.
@@ -1570,7 +1586,14 @@ okm = HKDF-Expand(prk, info = "slh-dsa-sha2-192s" || uint32_be(vaultIndex)
   verification.
 * Wallets SHOULD rebuild the transcript from the fields shown to the user,
   rather than signing bytes supplied by another component, and SHOULD check that
-  the derived public key equals the on-chain guard before signing. Where
+  the derived public key equals the on-chain guard before signing. Because a
+  bound `SLH-DSA` guard key controls the bucket immediately from day one (not
+  only after an ECDSA break or sunset), signing devices and `ioPay` MUST
+  display and confirm the exact `publicKey` / `guardKeyID` (and `coSignerPubKey`
+  for Scenario 2) on the trusted signing screen during `BindBucketGuard`,
+  `ROTATE`, and `SET_COSIGNER`—preventing a compromised host from silently
+  substituting an attacker-controlled guard key behind a routine ECDSA bind.
+  Signers MUST zeroize secret stack/workspace buffers before returning. Where
   feasible, the signature SHOULD also be checked by an independent verifier (for
   example, the submitting device).
 * Signing and submission are separate. Wallets SHOULD support signing on an
@@ -2064,8 +2087,19 @@ linux/amd64 and native linux/arm64.
   it is known; the mempool policy (§9.6) drops stale copies at honest nodes.
 * **Paid data.** Invalid-signature actions are includable. `G_BYTE` (§8) and the
   mempool policy (§9.6) keep them from becoming a cheap data channel.
-* **Hardware wallets.** Current hardware wallets cannot produce SLH-DSA
-  signatures. The offline-signing workflow of §12.3 is the interim answer.
+* **Hardware wallets & Day-1 bind hijacking.** Current hardware wallets cannot
+  produce SLH-DSA signatures; the offline-signing workflow of §12.3 is the
+  interim answer. Once hardware or companion signers support `BindBucketGuard`
+  and `GuardedBucketOp`, they MUST display and verify the bound `publicKey` /
+  `guardKeyID` (and `coSignerPubKey` when attaching a Scenario 2 co-signer) on
+  the trusted device screen so a compromised host cannot silently install an
+  attacker-controlled shelter key on day one, and MUST NOT share seeds between
+  pruned-hypertree and standard `FIPS 205` signers (§12.2).
+* **ECDSA Sunset Cover Condition for integrators.** While Scenario 2's native
+  on-chain 2-of-2 and post-expiry fallback paths are 100% `SLH-DSA` (§6.1), any
+  external custodian or protocol that routes `IIP-65` withdrawals into a
+  downstream multi-party contract relying on pre-signed ECDSA exits MUST ensure
+  equivalent PQ exit coverage prior to `IIP-64`'s `PQSunsetHeight`.
 * **Residual exposure.** Delegate operator and reward keys, delegate self-stake
   buckets (addressed by `IIP-66`), contract-staking buckets, liquid balances
   (addressed by `IIP-64`), and `IIP-59` reward routing all remain

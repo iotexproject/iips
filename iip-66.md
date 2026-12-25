@@ -2820,6 +2820,15 @@ uncommitted `tip + 1` votes/locks can equivocate across trees: committed-history
 scanning catches already-committed post-snapshot activity only and cannot
 detect rolled-back uncommitted locks, so operators MUST enforce non-snapshotted
 durable `eManagerDB` storage and prevent active-active clones operationally.
+Validator cold-root `SLH-DSA` keys MUST be generated with at least 256-bit
+entropy using standard unpruned `FIPS 205` implementations—operators MUST NOT
+share a seed between a pruned-hypertree signer and a standard signer (which
+reuses top-layer `WOTS+` keys across distinct child subtree roots and enables
+tree-grafting forgery against both public keys)—and offline/hardware signers
+MUST zeroize secret workspace buffers and verify the cold-root public-key
+fingerprint on screen prior to signing `BindCandidateGuard` or sub-root
+certificates (complementing `ErrDuplicateCandidatePQKey` against placeholder
+key reuse).
 Immediate local blacklisting limits further leaf reuse, and strict unique
 `(height, round, msgKind, timestampNano)` plus `SlashableDoubleMintProof`
 prevents double-vote and identical-core double-mint evasion. Severe correlated
