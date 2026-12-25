@@ -108,8 +108,9 @@ bucket reverts to 1-of-1 primary `SLH-DSA` protection without ever downgrading t
 ECDSA. Every inner action strictly requires at most two `SLH-DSA` signatures
 (`<= 34,000` bytes decoded / `~32.8 KiB` Web3 ABI calldata, comfortably inside
 the `48 KiB` execution-data cap with ECDSA or compact `ML-DSA-65` sponsors;
-full `SLH-DSA` or hybrid `Type 0x05` sponsor envelopes use `IIP-64`'s `64 KiB`
-outer cap).
+when a later post-`Atlantic` staking-channel fork enables `EIP-8141` (`Type 0x06`)
+transport for staking operations, full `SLH-DSA` or hybrid `Type 0x06` outer
+envelopes will use `IIP-64`'s `96 KiB` outer cap).
 
 Once sheltered, legacy ECDSA mutations fail with `ErrBucketGuarded`, while
 deposits and `IIP-59` compounding continue unchanged. Any account may sponsor a
@@ -606,14 +607,18 @@ zero runtime dependency on `IIP-64` or `IIP-67`:
   Because both sign the same signature-free `CALL` transcript under distinct
   FIPS 205 contexts, the owner and institution can sign offline in parallel.
   Neither party can unilaterally move funds while the term is active.
-* **Passive expiry (`blockHeight >= coSignerExpiryHeight`):** When the chain
+* **Passive expiry (`blockHeight >= coSignerExpiryHeight`) & ECDSA Sunset Cover Condition:** When the chain
   reaches `coSignerExpiryHeight`, co-signer authority expires automatically with
   **no** on-chain transaction, cancellation race, or veto window. The bucket
   seamlessly reverts to Scenario 1 (1-of-1 `SLH-DSA` under `publicKey`, never
   downgrading to classical ECDSA), and the owner may operate, rotate, or attach
-  a new co-signer unilaterally with `publicKey`. To maintain continuous
-  co-custody with a trusted institution, both parties mutually co-sign
-  `RENEW_COSIGNER` before `coSignerExpiryHeight`.
+  a new co-signer unilaterally with `publicKey`. Because **both** the active
+  2-of-2 path and the post-expiry unilateral owner fallback are pure `SLH-DSA`
+  (zero ECDSA dependency), Scenario 2 inherently satisfies the ECDSA Sunset
+  *cover condition* (`IIP-64` §6.3): retiring legacy ECDSA at `PQSunsetHeight`
+  cannot allow either party to freeze the other's staked funds. To maintain
+  continuous co-custody with a trusted institution, both parties mutually
+  co-sign `RENEW_COSIGNER` before `coSignerExpiryHeight`.
 * **Strict `<= 2 SLH-DSA signatures` cap (never 3 signatures):** Operations that
   introduce a new primary guard key (`ROTATE` and `TRANSFER + newGuard`, which
   carry `newGuard.acceptSig`) and `SET_COSIGNER` (which carries
@@ -635,22 +640,29 @@ zero runtime dependency on `IIP-64` or `IIP-67`:
   inner action fits strictly inside `MAX_OP_2SIG_SIZE = MAX_BIND_2SIG_SIZE =
   34,000` bytes native (`~32.8 KiB` max Web3 ABI calldata), remaining well
   inside the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA
-  (`~33.0 KiB` total) or compact `ML-DSA-65` sponsors (`~36.3 KiB` total). When
-  relayed inside a full `IIP-64` `Type 0x05` outer envelope using an
-  `SLH-DSA-192s` sponsor (`~49.2 KiB` total) or a hybrid `ML-DSA-87 +
-  SLH-DSA-192s` sponsor (`~56.4 KiB` total), universal `Type 0x05` PQ sponsor
-  support relies on `IIP-64`'s `65,536`-byte (`64 KiB`) `Type 0x05` outer
-  transaction cap (plus outer signature verification gas billed to the
-  sponsor). Inner verification costs `2 × G_VERIFY = 300,000` gas (~3.57 M
-  inner intrinsic gas total, §8).
+  (`~33.0 KiB` total) or compact `ML-DSA-65` sponsors (`~36.3 KiB` total).
+  `Atlantic` does not yet ship a `Type 0x06` native staking channel (`IIP-64
+  §4.1`); once a subsequent post-`Atlantic` staking-channel fork enables
+  relaying `GuardedBucketOp` inside a full `IIP-64` `EIP-8141` (`Type 0x06`)
+  outer envelope using an `SLH-DSA-192s` sponsor (`~49.2 KiB` total) or a
+  hybrid `ML-DSA-87 + SLH-DSA-192s` sponsor (`~56.4 KiB` total), universal
+  `EIP-8141` PQ transport will rely on `IIP-64`'s `98,304`-byte (`96 KiB`)
+  `Type 0x06` outer transaction cap (with outer signature verification gas
+  billed to the `ApprovePayment` **payer**). Inner verification costs `2 ×
+  G_VERIFY = 300,000` gas (~3.57 M inner intrinsic gas total, §8).
 
-**Roles.** The authenticated outer sender is the **sponsor**. It pays gas and
-advances its own account nonce, and has no other effect. The guard is the bucket
+**Roles.** The authenticated outer transaction **sender** is the **sponsor**
+(for `EIP-8141` `Type 0x06` frame transactions where execution sender and gas
+payer can differ, `sponsor` binds strictly to `tx.sender`, while gas payment is
+settled by the `ApprovePayment` **payer**). It advances its own account nonce
+and has no other effect on bucket authority. The guard is the bucket
 **authority**. The sponsor may be any account, including the owner. Handlers
 MUST receive the guard authorization explicitly, as the grant of §10 scoped to
 `(bucketIndex, generation, nonce, op)`. It MUST NOT be implemented as a general
 flag that bypasses ownership checks, and every handler MUST act on
-`GuardedBucketOp.bucketIndex` only.
+`GuardedBucketOp.bucketIndex` only. *(Note: native `G_VERIFY` calibration
+MUST be reconciled with `IIP-64 §3.4` pure-Go `SLH-DSA-192s` benchmarks prior
+to Mainnet activation.)*
 
 **Sponsor binding.** If `sponsor` is non-empty, the authenticated outer sender
 MUST equal it (`ErrUnauthorizedOperator`). An empty `sponsor` makes the op a
@@ -1006,20 +1018,23 @@ interval** (`34,560 blocks/day`, `1,440 blocks/epoch`).
   Because `k` never exceeds 2 (§6.1), every inner action fits within `34,000`
   bytes native (`~32.8 KiB` Web3 ABI calldata), remaining comfortably inside
   the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA or
-  compact `ML-DSA-65` sponsors. Full outer `IIP-64` `Type 0x05` PQ-sponsored
-  envelopes are larger (`~49.2 KiB` with an `SLH-DSA-192s` sponsor and `~56.4
-  KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sponsor); universal `Type 0x05`
-  PQ sponsor support therefore relies on `IIP-64`'s `65,536`-byte (`64 KiB`)
-  `Type 0x05` outer transaction cap, plus the outer signature verification gas
-  billed to the sponsor.
+  compact `ML-DSA-65` sponsors. `Type 0x06` outer transport for staking
+  operations is deferred to a later post-`Atlantic` staking-channel fork
+  (`IIP-64 §4.1`); once enabled, full outer `IIP-64` `EIP-8141` (`Type 0x06`)
+  PQ-relayed envelopes are larger (`~49.2 KiB` with an `SLH-DSA-192s` sender
+  and `~56.4 KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sender) and will
+  rely on `IIP-64`'s `98,304`-byte (`96 KiB`) `Type 0x06` outer transaction
+  cap, with outer signature verification gas billed to the `ApprovePayment`
+  **payer** (which may differ from `tx.sender` / `sponsor`; §6.1).
 * **Intrinsic gas:** `G_BASE + G_BYTE·size + k·G_VERIFY`, where `k ∈ {1, 2}` is
   the number of inner `SLH-DSA` verifications the action carries (`k = 1` for
   single-sig bind or op; `k = 2` when carrying `newGuard`, `coSignerAcceptSig`,
   or `coSignerSig`). A 1-sig bind or op of about 16.3 KB costs about 1.79 M gas;
   a 2-sig bind or op of about 32.6 KB costs about 3.57 M gas (`2 × G_VERIFY =
   300,000` verification gas). At the 1 Qev (10^12 Rau) minimum gas price, that
-  is about 1.79 IOTX and 3.57 IOTX (outer `Type 0x05` PQ sponsor verification
-  gas, when used under `IIP-64`, is billed additionally to the sponsor). Exact
+  is about 1.79 IOTX and 3.57 IOTX (when `EIP-8141` `Type 0x06` staking
+  transport is later activated, outer PQ verification gas is billed
+  additionally to the `ApprovePayment` **payer**). Exact
   size and gas vectors are in `assets/iip-qsb/vectors/` (see Test Cases). The
   usual envelope rules (gas price, limit) apply unchanged.
 * **Why `G_BYTE` equals the staking payload price.** A `GuardedBucketOp` whose
@@ -1544,7 +1559,19 @@ okm = HKDF-Expand(prk, info = "slh-dsa-sha2-192s" || uint32_be(vaultIndex)
 * The mnemonic SHOULD have 24 words (256 bits of entropy) from a
   cryptographically secure generator. The guard key is no stronger than its
   seed, and a 12-word mnemonic (128 bits) caps it below the category-3 target of
-  §2.
+  §2 and compresses multi-target security margins across large wallet
+  populations.
+* **No mixed hypertree pruning across a shared seed:** Signers MUST NOT share a
+  seed or derivation path between a non-standard pruned-hypertree `SLH-DSA`
+  implementation (which substitutes dummy subtrees to accelerate constrained
+  devices) and a standard unpruned `FIPS 205` signer. Otherwise both signers
+  derive the same top-layer `WOTS+` one-time keys and sign distinct child
+  subtree roots, enabling an attacker observing two signatures to graft a forged
+  subtree and forge arbitrary signatures under *both* public keys.
+* **No placeholder / shared-secret dummy keys:** Wallets and custodians MUST
+  NOT register publicly known or intentionally published `SLH-DSA` keys as
+  primary guards or Scenario 2 co-signers to superficially satisfy compliance or
+  migration checks (preventing Luke Childs–style dummy-backup bypasses).
 * After creating a guard seed, wallets SHOULD have the user verify the backup by
   re-deriving the key from it and comparing the public key before the first
   bind.
@@ -1565,7 +1592,17 @@ okm = HKDF-Expand(prk, info = "slh-dsa-sha2-192s" || uint32_be(vaultIndex)
   verification.
 * Wallets SHOULD rebuild the transcript from the fields shown to the user,
   rather than signing bytes supplied by another component, and SHOULD check that
-  the derived public key equals the on-chain guard before signing. Where
+  the derived public key equals the on-chain guard before signing. Because a
+  bound `SLH-DSA` guard key controls the bucket immediately from day one (not
+  only after an ECDSA break or sunset), signing devices and `ioPay` MUST
+  display and confirm the exact `publicKey` / `guardKeyID` (and `coSignerPubKey`
+  for Scenario 2) on the trusted signing screen during `BindBucketGuard`,
+  `ROTATE`, and `SET_COSIGNER`—preventing a compromised host from silently
+  substituting an attacker-controlled guard key behind a routine ECDSA bind.
+  Signers SHOULD make best-effort attempts to zeroize temporary secret buffers
+  in memory before returning (noting that managed runtimes such as Go and
+  third-party libraries cannot guarantee elimination of all stack frames or
+  internal copies). Where
   feasible, the signature SHOULD also be checked by an independent verifier (for
   example, the submitting device).
 * Signing and submission are separate. Wallets SHOULD support signing on an
@@ -1881,9 +1918,10 @@ The following must be covered before activation:
   * Worst-case size & gas vectors for all 2-sig Scenario 2 actions (including
     2-byte protobuf tags on fields `16–22`) confirm inner decoded size `<=
     32,646` B (`<= MAX_OP_2SIG_SIZE = 34,000` B, `~32.8 KiB` max Web3 ABI
-    calldata, fitting inside `49,152` B with ECDSA or `ML-DSA-65` sponsors and
-    inside `IIP-64`'s `65,536`-byte `64 KiB` outer cap with `SLH-DSA-192s` or
-    hybrid `Type 0x05` sponsors) and `2 × G_VERIFY = 300,000` inner
+    calldata, fitting inside `49,152` B with ECDSA or `ML-DSA-65` sponsors, and
+    fitting inside `IIP-64`'s `98,304`-byte `96 KiB` outer cap once the later
+    post-`Atlantic` staking-channel fork enables `EIP-8141` `Type 0x06`
+    transport) and `2 × G_VERIFY = 300,000` inner
     verification gas.
 * `WITHDRAW` deleting the guard.
 * Both storage backends, including historical guard reads and `_anchorRing`
@@ -2059,8 +2097,19 @@ linux/amd64 and native linux/arm64.
   it is known; the mempool policy (§9.6) drops stale copies at honest nodes.
 * **Paid data.** Invalid-signature actions are includable. `G_BYTE` (§8) and the
   mempool policy (§9.6) keep them from becoming a cheap data channel.
-* **Hardware wallets.** Current hardware wallets cannot produce SLH-DSA
-  signatures. The offline-signing workflow of §12.3 is the interim answer.
+* **Hardware wallets & Day-1 bind hijacking.** Current hardware wallets cannot
+  produce SLH-DSA signatures; the offline-signing workflow of §12.3 is the
+  interim answer. Once hardware or companion signers support `BindBucketGuard`
+  and `GuardedBucketOp`, they MUST display and verify the bound `publicKey` /
+  `guardKeyID` (and `coSignerPubKey` when attaching a Scenario 2 co-signer) on
+  the trusted device screen so a compromised host cannot silently install an
+  attacker-controlled shelter key on day one, and MUST NOT share seeds between
+  pruned-hypertree and standard `FIPS 205` signers (§12.2).
+* **ECDSA Sunset Cover Condition for integrators.** While Scenario 2's native
+  on-chain 2-of-2 and post-expiry fallback paths are 100% `SLH-DSA` (§6.1), any
+  external custodian or protocol that routes `IIP-65` withdrawals into a
+  downstream multi-party contract relying on pre-signed ECDSA exits MUST ensure
+  equivalent PQ exit coverage prior to `IIP-64`'s `PQSunsetHeight`.
 * **Residual exposure.** Delegate operator and reward keys, delegate self-stake
   buckets (addressed by `IIP-66`), contract-staking buckets, liquid balances
   (addressed by `IIP-64`), and `IIP-59` reward routing all remain
