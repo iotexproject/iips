@@ -117,7 +117,7 @@ section below and are not consensus rules.
 
 | Stage | Rules and exact per-stage cross-IIP prerequisites |
 |---|---|
-| A: `QConGuardHeight` | Enable candidate guards, guarded operations (`ops 1–11`, including issuer-authorized `PUBLISH_SUBTREE_CERT` `op = 7`, `RELEASE_SELF_STAKE` `op = 10`, and `SET_BACKUP_KEYS` `op = 11`), subtree certificate registration, and the shared mutation layer. Classical consensus remains unchanged. **Prerequisites:** `IIP-52`, `IIP-59`, `IIP-61`, `IIP-63`, `IIP-64` algorithm ID constants (`0x0012`, `0x0022`, `0x0030`, `0x0032`), and `IIP-65` Asset Shelter canonical protobuf/ABI rules (§4), shared `ReceiptStatus` codes (`216–221`), and protocol-address exclusion set (§6). **Strictly standalone on Mainnet:** zero runtime dependency on `IIP-64` contracts (`0x640001`, `0x64000B`) or `IIP-67` `BunkerNet`. PQ-consented third-party endorsement locking (`endorserConsentSig`, §3.2) is gated on `QConEndorsedConsentHeight` (`max(QSBHeight, QConGuardHeight)`, or a later configured height if deferred, aligning with `IIP-65` `GuardedBucketOp` `ops 7–9`). |
+| A: `QConGuardHeight` | Enable candidate guards, guarded operations (`ops 1–11`, including issuer-authorized `PUBLISH_SUBTREE_CERT` `op = 7`, `RELEASE_SELF_STAKE` `op = 10`, and `SET_BACKUP_KEYS` `op = 11`), subtree certificate registration, and the shared mutation layer. Classical consensus remains unchanged. **Prerequisites:** `IIP-52`, `IIP-59`, `IIP-61`, `IIP-63`, `IIP-64` algorithm ID constants (`0x0012`, `0x0022`, `0x0030`, `0x0032`), and `IIP-65` Asset Shelter canonical protobuf/ABI rules (§4), shared `ReceiptStatus` codes (`216–221`), and protocol-address exclusion set (§6). **Strictly standalone on Mainnet:** zero runtime dependency on `IIP-64` precompile/contracts (`0x64000B`, Hegotá `EIP-8141`/`EIP-7851`) or `IIP-67` `BunkerNet`. PQ-consented third-party endorsement locking (`endorserConsentSig`, §3.2) is gated on `QConEndorsedConsentHeight` (`max(QSBHeight, QConGuardHeight)`, or a later configured height if deferred, aligning with `IIP-65` `GuardedBucketOp` `ops 7–9`). |
 | B: `QConDualHeight` | Require strict `ECDSA ∧ XMSS` (**AND** logic, never `OR` or single-leg fallback) for headers, proposals, and votes. Enable deterministic `SubmitEpochCheckpoint` (`ActionCore = 63`), incremental `SMT-256` state commitments, `EmergencyElectionFreeze` (`ActionCore = 64`), `LiftElectionFreeze` (`ActionCore = 78`), and immutable epoch-start 24-slot `IoTeX-IIP66-EpochValidatorSet-v1` snapshots (§6.1). Filter for QCon-ready candidates strictly within the vote-ranked top `NumCandidateDelegates + K` (`K <= 12`, e.g., top `48` under `ParamsV1`) in `Proposers` / `Delegates` (requiring active guard, non-empty PoP-verified `consensusSubRootPK`, and usable cert/anchor) in addition to existing `IIP-61` eligibility. **Prerequisites:** All Stage A prerequisites, hard-fork-governed Mainnet anchors `{0x0012, 0x0030}` (`IIP-63` Law II; no Mainnet runtime dependency on `IIP-67` `BunkerNet`), and `>= 24` ready active seats in the top `36 + K` window. Shipped `go-p2p` hybrid PQ TLS (`X25519MLKEM768`) is part of Base Hardening (§8); custom `/iotex-pqtls/1.0.0` peer identity is NOT a Stage B activation prerequisite. |
 | C: `QConPureHeight` | Require PQ headers, votes, and proposals exclusively; reject classical header/vote/proposal fields; switch deterministic system actions (`GrantReward`, `PutPollResult`, `ScheduleCandidateDeactivation`) to unsigned canonical envelopes resolved via `EpochCommitteeRecord` (§5.1). Retire `Candidate.BLSPubKey` registration and `EnforceBLSPoP` requirements; retain all existing proto/state fields and historical validation. Require new `CandidateRegister` to atomically bind a guard (§3.2). **Prerequisites:** All Stage B prerequisites, `>= 24` ready active seats in the top `36 + K` window, AND the normative guarded voting-power readiness gate **`MIN_GUARDED_VOTE_BPS` (`>= 6700` bps of active top-36 consensus-delegate vote weight in active `IIP-65` Asset Shelter `_bucketGuard` records or `IIP-66` `protectedSelfStakeBuckets`, measured at `H_sched`)**. Hard-fork-governed backup anchors (`0x0022`/`0x0032`) remain configurable via `SET_BACKUP_KEYS` and standby `op = 7` certificates once admitted by Mainnet hard fork (§2). |
 
@@ -442,7 +442,7 @@ specification.
 | `StakingNamespace` | `23` | `_endorserConsent` | `IIP-66` | `uint64(bucketIndex)` -> `EndorserConsentRecord` (gated on `QConEndorsedConsentHeight`, §3.2) |
 | `StakingNamespace` | `24` | `_epochSMTRoot` | `IIP-66` | `uint64(epochNum)` -> `bytes32(epochStateCommitment)` persisted at `H_e` (§6) |
 | `StakingNamespace` | `25` | Reserved | `IIP-66` | Reserved (unused under `ParamsV1`; never reused without a versioned fork) |
-| Mainnet EVM system contracts & precompiles | `0x640001`, `0x64000B` | `PQKeyRegistry`, `PQVerifyPrecompile` | `IIP-64` | Dedicated EVM contract storage / stateless precompile; zero Stage A/B runtime dependency from `IIP-66` |
+| Mainnet EVM precompile | `0x64000B` | `PQVerifier` precompile | `IIP-64` | Stateless precompile; zero Stage A/B runtime dependency from `IIP-66` |
 
 Every active `StakingNamespace` record type (`14–15`, `17–24`) MUST receive its
 own `RegisterObjectStorage` registration in `state/factory/erigonstore/registry.go`,
@@ -830,7 +830,10 @@ those buckets via `op = 10` before transferring.
    stays set so staging the replacement key NEVER resurrects the revoked
    epoch-start sub-root key during `currentEpoch`.
 
-**Sponsor.** The outer sender pays gas and advances only its own account nonce.
+**Sponsor.** The authenticated outer transaction sender advances only its own
+account nonce (for `EIP-8141` `Type 0x06` frame transactions where sender and
+gas payer may differ, `sponsor` binds strictly to `tx.sender`, while gas fees
+are settled by the frame `payer`).
 If `sponsor` is non-empty it MUST equal that sender (`ErrUnauthorizedOperator`).
 Empty means bearer authorization. A relayer cannot change the effect, but can
 execute a copied bearer operation first and cause another sponsor to pay for a
@@ -2817,6 +2820,17 @@ uncommitted `tip + 1` votes/locks can equivocate across trees: committed-history
 scanning catches already-committed post-snapshot activity only and cannot
 detect rolled-back uncommitted locks, so operators MUST enforce non-snapshotted
 durable `eManagerDB` storage and prevent active-active clones operationally.
+Validator cold-root `SLH-DSA` keys MUST be generated with at least 256-bit
+entropy using standard unpruned `FIPS 205` implementations—operators MUST NOT
+share a seed between a pruned-hypertree signer and a standard signer (which
+reuses top-layer `WOTS+` keys across distinct child subtree roots and enables
+tree-grafting forgery against both public keys)—and offline/hardware signers
+SHOULD make best-effort attempts to zeroize temporary secret workspace buffers
+(noting that managed runtimes and third-party libraries cannot guarantee
+elimination of all stack or internal copies) and MUST verify the cold-root
+public-key fingerprint on screen prior to signing `BindCandidateGuard` or
+sub-root certificates (complementing `ErrDuplicateCandidatePQKey` against
+placeholder key reuse).
 Immediate local blacklisting limits further leaf reuse, and strict unique
 `(height, round, msgKind, timestampNano)` plus `SlashableDoubleMintProof`
 prevents double-vote and identical-core double-mint evasion. Severe correlated
