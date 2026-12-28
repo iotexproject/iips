@@ -107,10 +107,10 @@ reaching `coSignerExpiryHeight`, co-signer authority expires passively and the
 bucket reverts to 1-of-1 primary `SLH-DSA` protection without ever downgrading to
 ECDSA. Every inner action strictly requires at most two `SLH-DSA` signatures
 (`<= 34,000` bytes decoded / `~32.8 KiB` Web3 ABI calldata, comfortably inside
-the `48 KiB` execution-data cap with ECDSA or compact `ML-DSA-65` sponsors;
-when a later post-`Atlantic` staking-channel fork enables `EIP-8141` (`Type 0x06`)
-transport for staking operations, full `SLH-DSA` or hybrid `Type 0x06` outer
-envelopes will use `IIP-64`'s `96 KiB` outer cap).
+the `48 KiB` execution-data cap with ECDSA sponsors; when a later post-`Atlantic`
+staking-channel fork enables `EIP-8141` (`Type 0x06`) transport for staking
+operations, `ML-DSA-65`, `SLH-DSA`, and hybrid PQ sponsors use `Type 0x06` under
+`IIP-64`'s `48 KiB` per-frame and `96 KiB` outer transaction caps).
 
 Once sheltered, legacy ECDSA mutations fail with `ErrBucketGuarded`, while
 deposits and `IIP-59` compounding continue unchanged. Any account may sponsor a
@@ -640,13 +640,15 @@ zero runtime dependency on `IIP-64` or `IIP-67`:
   inner action fits strictly inside `MAX_OP_2SIG_SIZE = MAX_BIND_2SIG_SIZE =
   34,000` bytes native (`~32.8 KiB` max Web3 ABI calldata), remaining well
   inside the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA
-  (`~33.0 KiB` total) or compact `ML-DSA-65` sponsors (`~36.3 KiB` total).
-  `Atlantic` does not yet ship a `Type 0x06` native staking channel (`IIP-64
-  §4.1`); once a subsequent post-`Atlantic` staking-channel fork enables
-  relaying `GuardedBucketOp` inside a full `IIP-64` `EIP-8141` (`Type 0x06`)
-  outer envelope using an `SLH-DSA-192s` sponsor (`~49.2 KiB` total) or a
-  hybrid `ML-DSA-87 + SLH-DSA-192s` sponsor (`~56.4 KiB` total), universal
-  `EIP-8141` PQ transport will rely on `IIP-64`'s `98,304`-byte (`96 KiB`)
+  sponsors (`~33.0 KiB` total). Because PQ sponsors (`ML-DSA-65`,
+  `SLH-DSA-192s`, or hybrid) authenticate exclusively via `EIP-8141`
+  (`Type 0x06`) rather than the legacy ECDSA envelope, and `Atlantic` does not
+  yet ship a `Type 0x06` native staking channel (`IIP-64 §4.1`), PQ-sponsored
+  staking relay activates with the subsequent post-`Atlantic` staking-channel
+  fork—where `GuardedBucketOp` inside a `Type 0x06` outer envelope (`~38.2 KiB`
+  with an `ML-DSA-65` sponsor, `~49.2 KiB` with an `SLH-DSA-192s` sponsor, or
+  `~56.4 KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sponsor) fits within
+  `IIP-64`'s `48 KiB` per-frame calldata cap and `98,304`-byte (`96 KiB`)
   `Type 0x06` outer transaction cap (with outer signature verification gas
   billed to the `ApprovePayment` **payer**). Inner verification costs `2 ×
   G_VERIFY = 300,000` gas (~3.57 M inner intrinsic gas total, §8).
@@ -1017,15 +1019,17 @@ interval** (`34,560 blocks/day`, `1,440 blocks/epoch`).
   `k = 1`; `MAX_BIND_2SIG_SIZE` / `MAX_OP_2SIG_SIZE` = `34,000` B for `k = 2`).
   Because `k` never exceeds 2 (§6.1), every inner action fits within `34,000`
   bytes native (`~32.8 KiB` Web3 ABI calldata), remaining comfortably inside
-  the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA or
-  compact `ML-DSA-65` sponsors. `Type 0x06` outer transport for staking
-  operations is deferred to a later post-`Atlantic` staking-channel fork
-  (`IIP-64 §4.1`); once enabled, full outer `IIP-64` `EIP-8141` (`Type 0x06`)
-  PQ-relayed envelopes are larger (`~49.2 KiB` with an `SLH-DSA-192s` sender
-  and `~56.4 KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sender) and will
-  rely on `IIP-64`'s `98,304`-byte (`96 KiB`) `Type 0x06` outer transaction
-  cap, with outer signature verification gas billed to the `ApprovePayment`
-  **payer** (which may differ from `tx.sender` / `sponsor`; §6.1).
+  the existing `49,152`-byte (`48 KiB`) execution-data cap under ECDSA
+  sponsors. `Type 0x06` outer transport for staking operations (required for
+  `ML-DSA-65`, `SLH-DSA-192s`, and hybrid PQ sponsors) is deferred to a later
+  post-`Atlantic` staking-channel fork (`IIP-64 §4.1`); once enabled, full
+  outer `IIP-64` `EIP-8141` (`Type 0x06`) PQ-relayed envelopes (`~38.2 KiB`
+  with an `ML-DSA-65` sender, `~49.2 KiB` with an `SLH-DSA-192s` sender, and
+  `~56.4 KiB` with a hybrid `ML-DSA-87 + SLH-DSA-192s` sender) fit inside
+  `IIP-64`'s `48 KiB` per-frame calldata cap and `98,304`-byte (`96 KiB`)
+  `Type 0x06` outer transaction cap, with outer signature verification gas
+  billed to the `ApprovePayment` **payer** (which may differ from `tx.sender` /
+  `sponsor`; §6.1).
 * **Intrinsic gas:** `G_BASE + G_BYTE·size + k·G_VERIFY`, where `k ∈ {1, 2}` is
   the number of inner `SLH-DSA` verifications the action carries (`k = 1` for
   single-sig bind or op; `k = 2` when carrying `newGuard`, `coSignerAcceptSig`,
@@ -1918,8 +1922,9 @@ The following must be covered before activation:
   * Worst-case size & gas vectors for all 2-sig Scenario 2 actions (including
     2-byte protobuf tags on fields `16–22`) confirm inner decoded size `<=
     32,646` B (`<= MAX_OP_2SIG_SIZE = 34,000` B, `~32.8 KiB` max Web3 ABI
-    calldata, fitting inside `49,152` B with ECDSA or `ML-DSA-65` sponsors, and
-    fitting inside `IIP-64`'s `98,304`-byte `96 KiB` outer cap once the later
+    calldata, fitting inside `49,152` B with ECDSA sponsors, and fitting inside
+    `IIP-64`'s `48 KiB` per-frame cap and `98,304`-byte `96 KiB` outer cap for
+    `ML-DSA-65`, `SLH-DSA-192s`, and hybrid PQ sponsors once the later
     post-`Atlantic` staking-channel fork enables `EIP-8141` `Type 0x06`
     transport) and `2 × G_VERIFY = 300,000` inner
     verification gas.
