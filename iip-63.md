@@ -6,7 +6,7 @@ Discussions-to: https://community.iotex.io/c/governance-proposals
 Status: Draft
 Type: Process
 Created: 2026-12-16
-Updated: 2026-12-16
+Updated: 2026-12-28
 Requires: None
 Related: 64, 65, 66, 67
 ```
@@ -62,7 +62,7 @@ Every current and future cryptographic change on IoTeX must satisfy three mutual
 
 * **Hybrid peer transport:** Node-to-node connections follow industry-standard post-quantum TLS (`X25519` combined with `ML-KEM`) with explicit controls to disable weaker legacy fallback handshakes.
 * **Dual-family locks for privileged roles:** Where lattice-based signatures are used for speed or bandwidth, designated high-value roles require **both** a lattice-based signature and a hash-based signature to verify. A failure or partial check on one side must never silently relax an "AND" requirement into an "OR" requirement.
-* **Zero-trust legacy boundary:** Once a staking bucket, validator root, or account activates post-quantum-only protection, the old elliptic-curve key alone can no longer move principal, redirect votes, or overwrite post-quantum registration. (During initial rollout, accounts in an optional transitional hybrid mode may still submit legacy transactions until they switch to post-quantum-only mode or legacy restriction activates.)
+* **Zero-trust legacy boundary:** Once a staking bucket, validator root, or account activates post-quantum-only protection, the old elliptic-curve key alone can no longer move principal, redirect votes, or overwrite post-quantum registration. (Unupgraded accounts continue using legacy signatures during initial rollout until they opt in or later governance-approved legacy restrictions activate.)
 
 ### Compliance Questions for Future Proposals
 
@@ -85,20 +85,23 @@ IoTeX separates **conservative Mainnet delivery** from **continuous experimental
 MAINNET LINEAR PATH (Conservative, Audited, Rehearsed on Canary Testnet)
 ========================================================================
 
-  [Base Hardening]  ──▶  [Asset Shelter]  ──▶  [PQAI Consensus]  ──▶  [PQAI Accounts & Sunset]
-    (No Fork)               (IIP-65)               (IIP-66)                  (IIP-64)
-  Standard PQ P2P        Opt-in SLH-DSA        Pure-hash Roll-DPoS     Same-0x PQ accounts,
-  & offline tools        staking shelter       (36 delegates / 24      retire old delegations
-                                               active, 2.5s blocks)    & gradual ECDSA sunset
-                                                                                 ▲
-                                                                                 │
-                                                             Proven & audited algorithms
-                                                             absorbed via Mainnet upgrade
-                                                                                 │
-PARALLEL SIDECAR LOOP (Continuous Experimental Research — Zero Mainnet Risk)     │
-========================================================================         │
-                                                                                 │
-  ┌─────────────────────────  BunkerNet (IIP-67)  ───────────────────────────────┘
+  [1. Base Hardening]  ──▶  [2. Opt-in PQ Readiness]               ──▶  [3. Legacy ECDSA Sunset]
+      (No Fork)               (Independent Mainnet Hard Forks)            (IIP-64 Stages 2–3)
+  Standard PQ P2P,          • PQAI Accounts (IIP-64 Stage 1):           Governance-gated stop
+  mempool blob guard          same-0x IoTeXPQAccount & Type 0x06        to new EIP-7702
+  & offline PQ CLI          • Asset Shelter (IIP-65): opt-in            delegations, then
+                              SLH-DSA staking guards                    staged retirement of
+                            • PQAI Consensus (IIP-66): staged           legacy ECDSA txs
+                              pure-hash Roll-DPoS (36 / 24, 2.5s)
+                                             ▲
+                                             │
+                             Proven & audited algorithms
+                             absorbed via Mainnet upgrade
+                                             │
+PARALLEL SIDECAR LOOP (Continuous Experimental Research — Zero Mainnet Risk)
+========================================================================
+                                             │
+  ┌─────────────────────────  BunkerNet (IIP-67)  ────────────────────────┘
   │  Independent experimental testnet (zero monetary value)
   │  Trial radical verifiers & public research bounties -> keep winners, discard the rest
   └─────────────────────────  Runs continuously alongside Mainnet
@@ -137,14 +140,15 @@ To test aggressive ideas rapidly without putting production funds or ecosystem i
 
 ## Mainnet Delivery Order and Readiness Gates
 
-Calendar targets (such as IoTeX's target of shipping core post-quantum readiness in early 2027) are **informative planning goals**, not binding consensus schedules. No Mainnet upgrade activates until its technical and security gates are met.
+Calendar targets (such as IoTeX's target of shipping core post-quantum readiness in early 2027) are **informative planning goals**, not binding consensus schedules. No Mainnet upgrade activates until its technical and security gates are met. After non-fork Base Hardening, the three opt-in post-quantum tracks (`IIP-64` Stage 1 Accounts, `IIP-65` Asset Shelter, and `IIP-66` Consensus) proceed independently—each activating as soon as its own readiness gates pass—followed last by the governance-gated retirement of legacy ECDSA (`IIP-64` Stages 2–3).
 
-| Mainnet Track | Upgrade Type | Capabilities Delivered | Mandatory Activation Gates |
+| Mainnet Step / Track | Upgrade Type | Capabilities Delivered | Mandatory Activation Gates |
 | :--- | :--- | :--- | :--- |
-| **1. Base Hardening** | **No Fork** (Client & CLI) | Industry-standard hybrid PQ TLS peer transport with optional Noise disablement; local mempool option to stop admitting quantum-exposed blob transactions (admission policy only—consensus removal comes in a later fork); offline hash-based signing tools. | Standard client release testing and Canary Testnet soak. |
-| **2. Asset Shelter (`IIP-65`)** | **Mainnet Hard Fork** | Voluntary hash-based locking for native staking buckets. Available immediately upon activation with zero forced lock on users who do not opt in. | External security audit, Canary Testnet replay, and client release sign-off. |
-| **3. PQAI Consensus (`IIP-66`)** | **Staged Mainnet Hard Forks** | Stage A: offline validator guard roots. Stage B: dual classical + hash-based block voting, hash-based checkpoints, and emergency election freeze. Stage C: pure hash-based consensus retiring legacy block/vote signatures. | External audit, multi-region 24-producer latency verification, Canary Testnet soak; Stage C additionally requires 24 ready active seats and at least 67% sheltered top-36 voting weight. |
-| **4. PQAI Accounts & Legacy Sunset (`IIP-64`)** | **Staged Mainnet Hard Forks** | Consensus retirement of quantum-vulnerable pairing precompiles; shared PQ verification interface (`0x64000B`); same-`0x` PQ smart-account standard (`IoTeXPQAccount`), Hegotá frame transaction format (`Type 0x06`), and permanent retirement of legacy account delegations; later governance-gated retirement of legacy signatures. | External audit, Canary Testnet soak, wallet (`ioPay`) and exchange readiness, and separate governance approval before restricting legacy accounts. |
+| **1. Base Hardening** | **No Fork** (Client & CLI) | Industry-standard hybrid PQ TLS peer transport with optional Noise disablement; local mempool option to stop admitting quantum-exposed blob transactions (admission policy only—consensus removal comes in `IIP-64` Stage 1); offline hash-based signing tools. | Standard client release testing and Canary Testnet soak. |
+| **2a. Opt-in PQAI Accounts (`IIP-64` Stage 1)** | **Mainnet Hard Fork** (`Atlantic`) | Consensus retirement of quantum-vulnerable pairing precompiles and `EIP-4844` (`Type 0x03`) blobs; shared PQ verification precompile (`PQVerifier`, `0x64000B`); Hegotá frame transaction format (`Type 0x06`, `EIP-8141`); and same-`0x` PQ smart-account standard (`IoTeXPQAccount`) that permanently retires the upgraded account's ECDSA key upon opt-in. | External security audit, Canary Testnet soak, and wallet (`ioPay`) / CLI readiness. |
+| **2b. Opt-in Asset Shelter (`IIP-65`)** | **Mainnet Hard Fork** | Voluntary hash-based locking (solo 1-of-1 `SLH-DSA` or optional expiring 2-of-2 institutional co-signer) for native staking buckets. Available immediately upon activation with zero dependency on account-layer upgrades and zero forced lock on users who do not opt in. | External security audit, Canary Testnet replay, and client release sign-off. |
+| **2c. PQAI Consensus (`IIP-66`)** | **Staged Mainnet Hard Forks** | Stage A: offline validator guard roots. Stage B: dual classical + hash-based block voting, hash-based checkpoints, and emergency election freeze. Stage C: pure hash-based consensus retiring legacy block/vote signatures. | External audit, multi-region 24-producer latency verification, Canary Testnet soak; Stage C additionally requires 24 ready active seats and at least 67% sheltered top-36 voting weight. |
+| **3. Gradual Legacy ECDSA Sunset (`IIP-64` Stages 2–3)** | **Governance-Gated Mainnet Hard Forks** | Stage 2 stops new `EIP-7702` delegations; Stage 3 retires legacy ECDSA transactions network-wide. | Separate governance approval for each stage, plus ecosystem, wallet (`ioPay`), and exchange readiness. |
 
 * **Parallel Sidecar (`BunkerNet`, `IIP-67`):** Launches and evolves independently on chain `4691` with zero consensus impact on Mainnet or Canary Testnet. Mainnet does **not** deploy an experimental sandbox VM or automatic economic promotion league under this charter. When a cryptographic primitive proves itself on `BunkerNet`, absorbing it into Mainnet requires independent cryptanalytic review, Canary Testnet rehearsal, and a standard Mainnet governance upgrade assigning a Mainnet algorithm identifier.
 * **Historical compatibility rule:** Every Mainnet hard fork activates at an explicitly announced block height and preserves deterministic validation of all historical blocks.
@@ -176,5 +180,6 @@ Calendar targets (such as IoTeX's target of shipping core post-quantum readiness
 
 ## Changelog
 
+* **2026-12-28 (Rev 3):** Aligned the Mainnet rollout diagram, delivery-order table, and Law III zero-trust boundary note with `IIP-64` Rev 19: separated Stage 1 opt-in `PQAI Accounts` (`Atlantic`) from Stages 2–3 legacy ECDSA sunset so that non-fork Base Hardening comes first, the three opt-in tracks (`IIP-64` Stage 1 Accounts, `IIP-65` Asset Shelter, and `IIP-66` Consensus) activate independently as each passes its readiness gates, and governance-gated ECDSA sunset comes last.
 * **2026-12-16 (Rev 2):** Rewritten in plain language; unified on 2.5-second post-Wake block time; adopted the Mainnet Linear Path + `BunkerNet` Parallel Sidecar model; renamed Mainnet staking protection to Asset Shelter (`IIP-65`); clarified hard-fork-only Mainnet absorption, Stage B election-freeze timing, Stage C cutover criteria, and explicit governance boundaries.
 * **2026-12-16 (Rev 1):** Initial draft created as the PQAI Cryptographic Charter (`IIP-63`).
